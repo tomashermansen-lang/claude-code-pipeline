@@ -2,7 +2,7 @@
 
 An agentic SDLC for [Claude Code](https://docs.anthropic.com/en/docs/claude-code): AI agents take a feature from requirements to committed code through an eight-phase pipeline, and a supervision dashboard (the watch floor) is where a human watches the work run and steps in when a decision is needed.
 
-33 slash commands, 14 specialist agents, 16 skills, 9 hooks, 11 JSON Schemas, and three orchestrators (autopilot, autopilot-chain, grinder) — all enforced by a macOS kernel sandbox and a TDD gate.
+33 slash commands, 14 specialist agents, 16 skills, 9 hooks, 10 JSON Schemas, and three orchestrators (autopilot, autopilot-chain, grinder) — all enforced by a macOS kernel sandbox and a TDD gate.
 
 ![Pipeline git log showing phase-labeled commits](https://tomashermansen-lang.github.io/portfolio/screenshots/pipeline-git-log.png)
 
@@ -41,8 +41,8 @@ ba → plan → testplan → review → implement → qa → static-analysis →
 
 Design decisions worth noting:
 
-- **No agent marks its own work.** Review and QA phases run adversarially against the implementing agent's output.
-- **TDD is enforced by a hook**, not a convention: a pre-commit gate blocks implementation code without a failing test first.
+- **Review is a different session than implementation.** Review and QA phases run adversarially against the implementing agent's output; in the team variants, a separate fixer applies findings and the original reviewers re-verify them.
+- **TDD is enforced by a hook**, not a convention: an edit-time gate blocks changes to Python/TypeScript source when no test has been touched (bash orchestrators are gated by shellcheck instead).
 - **Static analysis runs after QA**, so SonarQube and coverage checks see the post-QA-fix state instead of being bypassed by later edits.
 - **Test plans are written before review**, so the review phase can verify test scope instead of trusting it.
 
