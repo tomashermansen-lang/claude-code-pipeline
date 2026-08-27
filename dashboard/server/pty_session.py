@@ -27,18 +27,18 @@ is hopped off to ``loop.run_in_executor`` so the loop is never starved.
 from __future__ import annotations
 
 import asyncio
+import json as _audit_json
 import logging
+import os as _audit_os
 import re
 import subprocess
 from collections.abc import Awaitable, Callable, Iterable, Sequence
+from datetime import UTC as _AUDIT_UTC
+from datetime import datetime as _audit_datetime
+from pathlib import Path as _AuditPath
 from typing import Literal, Protocol, runtime_checkable
 
 from dashboard.server.validation import SAFE_ID_REGEX
-
-import json as _audit_json
-import os as _audit_os
-from datetime import UTC as _AUDIT_UTC, datetime as _audit_datetime
-from pathlib import Path as _AuditPath
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +106,55 @@ class PtySessionClosedError(RuntimeError):
 
 _SESSION_CLOSED_MSG = "session is closed"
 
+# Terminal-geometry sync — the viewer pty MUST mirror the tmux
+# window's size. ptyprocess defaults to 24x80; attaching a read-only
+# client at that size makes tmux (window-size=latest) shrink the
+# window to 80x24 and emit redraws for a geometry the xterm.js viewer
+# does not have — the "random mid-screen indents / scattered status
+# bar" symptom. The fallback mirrors the `-x 200 -y 50` literal in
+# tmux_session.start_session (kept in sync by test row D6; NOT
+# imported — test_m6 pins this module to a single dashboard.* import).
+_DEFAULT_PTY_COLS: int = 200
+_DEFAULT_PTY_ROWS: int = 50
+# Clamp bounds defend against a corrupt display-message reply feeding
+# a pathological pty size into the kernel ioctl.
+_MIN_PTY_COLS, _MAX_PTY_COLS = 20, 500
+_MIN_PTY_ROWS, _MAX_PTY_ROWS = 5, 200
+_SIZE_PROBE_TIMEOUT_S: float = 2.0
+
+
+def _probe_window_size(tmux_session_name: str) -> tuple[int, int] | None:
+    """Return the tmux window's ``(cols, rows)`` or ``None`` on any failure.
+
+    The caller falls back to ``(_DEFAULT_PTY_COLS, _DEFAULT_PTY_ROWS)``
+    so a missing tmux binary / dead session degrades to the
+    session-creation default, never to ptyprocess's 80x24.
+    """
+    argv = [
+        "tmux", "display-message", "-p", "-t", tmux_session_name,
+        "#{window_width} #{window_height}",
+    ]
+    try:
+        result = subprocess.run(
+            argv,
+            capture_output=True,
+            timeout=_SIZE_PROBE_TIMEOUT_S,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        cols_raw, rows_raw = result.stdout.decode("ascii", errors="replace").split()
+        cols, rows = int(cols_raw), int(rows_raw)
+    except ValueError:
+        return None
+    cols = min(max(cols, _MIN_PTY_COLS), _MAX_PTY_COLS)
+    rows = min(max(rows, _MIN_PTY_ROWS), _MAX_PTY_ROWS)
+    return cols, rows
+
+
 # controls-06 #15 — scrollback replay tuning.
 # tmux's capture-pane defaults to the visible viewport only; `-S -N`
 # extends backward into the pane's scrollback ring. 3000 lines ≈
@@ -169,7 +218,11 @@ def _capture_scrollback(tmux_session_name: str) -> bytes:
         )
         return b""
     _write_scrollback_audit("ok", tmux_session_name, bytes_captured=len(result.stdout))
-    return result.stdout
+    # capture-pane emits LF-terminated lines; xterm.js treats a bare
+    # \n as line-feed WITHOUT carriage return, so an unnormalized seed
+    # renders as a rightward "staircase". Normalize idempotently
+    # (\r\n first collapsed to \n so existing pairs are not doubled).
+    return result.stdout.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
 
 
 @runtime_checkable
@@ -197,6 +250,13 @@ class PtySession(Protocol):
     def close(self) -> None: ...
 
     def current_scrollback(self) -> bytes: ...
+
+    @property
+    def dimensions(self) -> tuple[int, int]:
+        """``(cols, rows)`` grid the pty was spawned with — the WS
+        bridge forwards this as the ``terminal_size`` sentinel so
+        xterm.js renders the exact same grid."""
+        ...
 
 
 __all__ = [
@@ -318,9 +378,10 @@ class _PtySpawner(Protocol):
 
     Production: ``_PtyProcessSpawner`` (delegates to
     ``ptyprocess.PtyProcess.spawn``). Tests: ``FakeSpawner``.
+    ``dimensions`` follows the ptyprocess ``(rows, cols)`` convention.
     """
 
-    def spawn(self, argv: Sequence[str]) -> _PtyHandle: ...
+    def spawn(self, argv: Sequence[str], dimensions: tuple[int, int]) -> _PtyHandle: ...
 
 
 class _PtyProcessSpawner:
@@ -332,10 +393,10 @@ class _PtyProcessSpawner:
     injects a ``FakeSpawner`` instead.
     """
 
-    def spawn(self, argv: Sequence[str]) -> _PtyHandle:
+    def spawn(self, argv: Sequence[str], dimensions: tuple[int, int]) -> _PtyHandle:
         from ptyprocess import PtyProcess  # local import — keeps the import-graph fence clean
 
-        handle: _PtyHandle = PtyProcess.spawn(list(argv))
+        handle: _PtyHandle = PtyProcess.spawn(list(argv), dimensions=dimensions)
         return handle
 
 
@@ -366,10 +427,16 @@ class RealPtySession:
         _validate_tmux_session_name(tmux_session_name)
         self._tmux_session_name = tmux_session_name
         active_spawner: _PtySpawner = spawner if spawner is not None else _DEFAULT_SPAWNER
+        # Mirror the tmux window's geometry — see the module-level
+        # geometry-sync comment above _probe_window_size.
+        probed = _probe_window_size(tmux_session_name)
+        cols, rows = probed if probed is not None else (_DEFAULT_PTY_COLS, _DEFAULT_PTY_ROWS)
+        self._dimensions: tuple[int, int] = (cols, rows)
         # spawn FIRST so a spawner failure propagates verbatim before
         # any internal state is allocated (R9 / Real edge §3).
         self._pty: _PtyHandle = active_spawner.spawn(
-            ["tmux", "attach", "-r", "-t", tmux_session_name]
+            ["tmux", "attach", "-r", "-t", tmux_session_name],
+            (rows, cols),
         )
         self._registry = _FanoutRegistry()
         self._closed: bool = False
@@ -425,6 +492,11 @@ class RealPtySession:
         ``_capture_scrollback`` docstring.
         """
         return _capture_scrollback(self._tmux_session_name)
+
+    @property
+    def dimensions(self) -> tuple[int, int]:
+        """``(cols, rows)`` the pty was spawned with (window mirror)."""
+        return self._dimensions
 
     def close(self) -> None:
         if self._closed:
@@ -496,6 +568,7 @@ class FakePtySession:
         failure_exc: Exception | None = None,
         stall_event: asyncio.Event | None = None,
         scrollback: bytes = b"",
+        dimensions: tuple[int, int] = (_DEFAULT_PTY_COLS, _DEFAULT_PTY_ROWS),
     ) -> None:
         self._script: list[bytes] = list(script)
         self._registry = _FanoutRegistry()
@@ -515,6 +588,7 @@ class FakePtySession:
         # exercising the WS-bridge replay-then-tail seed. Default b""
         # means existing tests see no scrollback (cycle-15 is additive).
         self._scrollback: bytes = scrollback
+        self._dimensions: tuple[int, int] = dimensions
         self._task: asyncio.Task[None] = asyncio.get_running_loop().create_task(self._read_loop())
 
     async def _read_loop(self) -> None:
@@ -574,6 +648,11 @@ class FakePtySession:
         ``scrollback`` constructor parameter, or by writing to
         ``self._scrollback`` directly."""
         return self._scrollback
+
+    @property
+    def dimensions(self) -> tuple[int, int]:
+        """``(cols, rows)`` — scripted via the constructor kwarg."""
+        return self._dimensions
 
     def close(self) -> None:
         if self._closed:

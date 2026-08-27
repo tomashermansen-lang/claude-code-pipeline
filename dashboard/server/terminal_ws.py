@@ -78,7 +78,7 @@ from dashboard.server.pty_session import (
     PtySessionClosedError,
     RealPtySession,
 )
-from dashboard.server.schemas import BufferOverflowSentinel
+from dashboard.server.schemas import BufferOverflowSentinel, TerminalSizeSentinel
 from dashboard.server.status_helper import SessionStatus, derive_status
 from dashboard.server.validation import validate_safe_id
 
@@ -716,6 +716,31 @@ async def _endpoint(
             _remote_addr(ws),
         )
 
+        # --- step 10b: geometry-sync sentinel — MUST be the first frame
+        # on the wire. Sent after the TOCTOU re-check so no data frame
+        # precedes a validation close; the scrollback seed above is only
+        # queued (the send pump starts at step 11), so this text frame
+        # still reaches the client before any binary frame. xterm.js
+        # resizes its grid to these dimensions instead of fitting to the
+        # panel; without this the client renders redraws addressed to a
+        # grid it does not have.
+        try:
+            cols, rows = pty.dimensions
+            await ws.send_text(
+                TerminalSizeSentinel(
+                    type="terminal_size", cols=cols, rows=rows
+                ).model_dump_json()
+            )
+        except Exception as exc:  # noqa: BLE001
+            # A failed send means the socket is already dying; the pump
+            # will surface the disconnect. Missing dimensions on a
+            # non-conforming helper degrades to the pre-sentinel fit
+            # behaviour client-side.
+            logger.warning(
+                "event=ws.terminal_size.send_failed %s",
+                type(exc).__name__,
+            )
+
         # --- step 11: spawn background tasks.
         pump_task = asyncio.create_task(_send_pump(ws, state))
         drain_task = asyncio.create_task(_inbound_drain(ws))
@@ -804,4 +829,5 @@ __all__ = (
     "REASON_PTY_BRINGUP",
     "REASON_SUBSCRIBER_CAP",
     "BufferOverflowSentinel",
+    "TerminalSizeSentinel",
 )

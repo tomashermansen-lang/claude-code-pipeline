@@ -4,7 +4,7 @@
 // "window.matchMedia is not a function" (regression caught 2026-06-02 when
 // run-all.sh finally ran the frontend suite).
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, within, fireEvent } from '@testing-library/react'
 import { ThemeProvider } from '@mui/material/styles'
 import theme from '../theme'
 
@@ -26,6 +26,18 @@ vi.mock('../hooks/useSessionControls', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../hooks/useSessionControls')>()
   return { ...actual, useSessionControls: useSessionControlsMock }
 })
+
+/* Live-output collapse tests observe TerminalPanel mount/unmount via a
+   stub (real TerminalPanel would construct xterm + a WebSocket in
+   jsdom). The stub forwards onDetach so the detach-collapses path is
+   testable. Same stub testid the DashboardShell suite uses. */
+vi.mock('../components/TerminalPanel', () => ({
+  TerminalPanel: ({ onDetach }: { onDetach: () => void }) => (
+    <div data-testid="terminal-panel-stub">
+      <button data-testid="stub-detach" onClick={onDetach} />
+    </div>
+  ),
+}))
 
 import { usePlans } from '../hooks/usePlans'
 import { usePlan } from '../hooks/usePlan'
@@ -318,5 +330,44 @@ describe('ProjectSubviewTab — Pipeline pane mounts SessionControls', () => {
     expect(
       band.compareDocumentPosition(startBtn) & Node.DOCUMENT_POSITION_PRECEDING,
     ).toBeTruthy()
+  })
+
+  /* Live output is collapsed by default — most Pipeline visits are
+     status checks on plans with no running session; auto-opening a
+     560px terminal (and its WebSocket) added noise and a spurious
+     connection surface. The always-visible header bar carries the
+     expand/collapse affordance. */
+  it('LO-1: live output is collapsed by default; header bar with toggle is visible', () => {
+    renderTab('pipeline')
+    expect(screen.getByTestId('terminal-panel-wrapper')).toBeInTheDocument()
+    expect(screen.getByTestId('autochain-live-output-heading')).toBeInTheDocument()
+    const toggle = screen.getByTestId('live-output-toggle')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByTestId('terminal-panel-stub')).not.toBeInTheDocument()
+  })
+
+  it('LO-2: clicking the toggle expands the terminal; clicking again collapses', () => {
+    renderTab('pipeline')
+    const toggle = screen.getByTestId('live-output-toggle')
+    fireEvent.click(toggle)
+    expect(screen.getByTestId('terminal-panel-stub')).toBeInTheDocument()
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(toggle)
+    expect(screen.queryByTestId('terminal-panel-stub')).not.toBeInTheDocument()
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('LO-3: TerminalPanel onDetach collapses back to the header bar', () => {
+    renderTab('pipeline')
+    fireEvent.click(screen.getByTestId('live-output-toggle'))
+    fireEvent.click(screen.getByTestId('stub-detach'))
+    expect(screen.queryByTestId('terminal-panel-stub')).not.toBeInTheDocument()
+    expect(screen.getByTestId('terminal-panel-wrapper')).toBeInTheDocument()
+  })
+
+  it('LO-4: clicking the heading bar itself also toggles expansion', () => {
+    renderTab('pipeline')
+    fireEvent.click(screen.getByTestId('live-output-header-bar'))
+    expect(screen.getByTestId('terminal-panel-stub')).toBeInTheDocument()
   })
 })

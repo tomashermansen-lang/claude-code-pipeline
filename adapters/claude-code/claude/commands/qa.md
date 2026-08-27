@@ -44,6 +44,15 @@ If not found: proceed standalone (no warnings, no behavior change).
 
 If a plan is loaded and a matching task is found:
 - Run auto-orient (Step 0.6) to understand full project scope and completed work
+- **Run predecessor context loading** per the plan-detection skill
+  § Predecessor Context Loading: invoke
+  `python3 adapters/claude-code/claude/tools/predecessor-context.py
+  --plan <execution-plan.yaml> --task <task-id> --phase qa`
+  to get a compact block per completed dependency (interfaces +
+  tests added). Use it to verify the implementation consumes
+  predecessor interfaces correctly and to check for regressions
+  against predecessor test inventories. Fallback: if a dependency
+  shows the fallback marker, read its artifacts directly.
 - Plan acceptance criteria become additional quality verification targets
 - Execution plan strategy becomes the drift baseline (Step 9b)
 

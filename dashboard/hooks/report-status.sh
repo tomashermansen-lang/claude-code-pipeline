@@ -186,10 +186,26 @@ if [ -L "$JSONL" ]; then
   exit 0
 fi
 
-# Rotate at 1MB (R25)
+# Rotate at SESSIONS_ROTATE_BYTES (default 5MB), keeping
+# SESSIONS_ROTATE_GENERATIONS generations (.1 newest … .N oldest;
+# oldest dropped). Raised from 1MB/1-gen 2026-08-27: the 1MB cap was
+# a parse-speed guard that silently became a ~1-day retention policy
+# (dashboards M1-M8 "only go back ~24h"). Readers parse only the
+# active file, so the caps trade disk for history, not CPU. Non-numeric
+# env values fall back to defaults (fail-silent contract, R25).
 if [ -f "$JSONL" ]; then
   size=$(wc -c < "$JSONL" 2>/dev/null | tr -d ' ')
-  if [ "${size:-0}" -gt 1048576 ]; then
+  rotate_bytes="${SESSIONS_ROTATE_BYTES:-5242880}"
+  generations="${SESSIONS_ROTATE_GENERATIONS:-4}"
+  case "$rotate_bytes" in (*[!0-9]*|'') rotate_bytes=5242880 ;; esac
+  case "$generations" in (*[!0-9]*|'') generations=4 ;; esac
+  if [ "${size:-0}" -gt "$rotate_bytes" ]; then
+    gen=$generations
+    while [ "$gen" -gt 1 ]; do
+      prev=$((gen - 1))
+      [ -f "$JSONL.$prev" ] && mv -f "$JSONL.$prev" "$JSONL.$gen" 2>/dev/null
+      gen=$prev
+    done
     mv -f "$JSONL" "$JSONL.1" 2>/dev/null || true
   fi
 fi

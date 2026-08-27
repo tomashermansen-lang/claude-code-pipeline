@@ -4,6 +4,7 @@ Functions: discover_autopilots, parse_log_phases, read_log_incremental,
 load_summary, _resolve_log_path, _extract_cost, _parse_header.
 """
 
+import copy
 import json
 import os
 import re
@@ -365,6 +366,49 @@ def _credit_result_to_phase(phase, result):
         phase["num_turns"] = (phase["num_turns"] or 0) + result["num_turns"]
 
 
+# ─── Stat-keyed stream caches (2026-07-18 slow-scan fix) ──────────────
+# discover_autopilots() re-parsed EVERY autopilot-stream.ndjson on every
+# call — 1.24M json.loads over 1064 files (~23s per discover_features()
+# while a chain was active), plus 5.5s of md5 in _dedupe_worktree_copies.
+# Archived DONE_* streams never change, so results are cached keyed on
+# (mtime_ns, size); an unchanged file costs one os.stat. The lookup sig
+# is taken BEFORE the read so a mid-read append stores a stale sig and
+# self-heals on the next call. Bounded by the number of stream files on
+# disk. Single-thread asyncio only (same invariant as status_helper's
+# byte-offset cache).
+_STREAM_PARSE_CACHE: dict = {}
+_STREAM_MD5_CACHE: dict = {}
+
+
+def _file_signature(path):
+    """Return (mtime_ns, size) or None if the file cannot be stat'ed."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _stream_md5(stream_path):
+    """md5 hex digest of a stream file, cached on (mtime_ns, size)."""
+    import hashlib
+
+    key = str(stream_path)
+    sig = _file_signature(stream_path)
+    if sig is not None:
+        cached = _STREAM_MD5_CACHE.get(key)
+        if cached is not None and cached[0] == sig:
+            return cached[1]
+    try:
+        with open(stream_path, "rb") as f:
+            digest = hashlib.md5(f.read()).hexdigest()
+    except OSError:
+        return None
+    if sig is not None:
+        _STREAM_MD5_CACHE[key] = (sig, digest)
+    return digest
+
+
 def parse_stream_phases(stream_path):
     """Parse phase events from an NDJSON stream file.
 
@@ -383,6 +427,15 @@ def parse_stream_phases(stream_path):
     + turn fields were added (audit-23 #5) since cost-only outputs hid
     the symmetry.
     """
+    cache_key = str(stream_path)
+    sig = _file_signature(stream_path)
+    if sig is not None:
+        cached = _STREAM_PARSE_CACHE.get(cache_key)
+        if cached is not None and cached[0] == sig:
+            # Callers mutate results in place (_force_done_phases) —
+            # hand out a copy, never the stored object.
+            return copy.deepcopy(cached[1])
+
     try:
         with open(stream_path, encoding="utf-8", errors="replace") as f:
             content = f.read()
@@ -414,6 +467,8 @@ def parse_stream_phases(stream_path):
             if current_phase_name is not None and current_phase_name in phase_map:
                 _credit_result_to_phase(phase_map[current_phase_name], event)
 
+    if sig is not None:
+        _STREAM_PARSE_CACHE[cache_key] = (sig, copy.deepcopy(phases))
     return phases
 
 
@@ -862,11 +917,9 @@ def _dedupe_worktree_copies(sessions):
     so chronological consumers (e.g. earliest started_at for the period
     filter) keep working.
 
-    O(N) on file size: hashes each stream exactly once. The dashboard
-    discovery cache (45s TTL) absorbs the overhead across rapid calls.
+    Hashing rides the stat-keyed _STREAM_MD5_CACHE — an unchanged
+    stream is hashed once per process, not once per discovery call.
     """
-    import hashlib
-
     out = []
     seen_keys = set()
     for s in sessions:
@@ -874,10 +927,8 @@ def _dedupe_worktree_copies(sessions):
         if not stream_path:
             out.append(s)
             continue
-        try:
-            with open(stream_path, "rb") as f:
-                digest = hashlib.md5(f.read()).hexdigest()
-        except OSError:
+        digest = _stream_md5(stream_path)
+        if digest is None:
             out.append(s)
             continue
         key = (s.get("task"), digest)

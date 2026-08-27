@@ -14,7 +14,7 @@
 set -uo pipefail
 
 REPO_DIR_REAL="$(cd "$(dirname "$0")/.." && pwd)"
-SYNC="$REPO_DIR_REAL/sync.sh"
+SYNC="$REPO_DIR_REAL/adapters/claude-code/sync.sh"
 
 GREEN='\033[0;32m'
 RED='\033[0;31m'

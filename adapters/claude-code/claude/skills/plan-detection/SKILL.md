@@ -216,8 +216,8 @@ If a task is found:
 ## Predecessor Context Loading
 
 When a task has completed dependencies, commands that produce new
-artifacts (`/ba`, `/plan`, `/testplan`, `/implement`, `/review`, `/qa`)
-should understand what predecessors established.
+artifacts (`/ba`, `/ux`, `/plan`, `/testplan`, `/implement`, `/review`,
+`/qa`) should understand what predecessors established.
 
 ### Schema 2.0 — compact predecessor context (backlog #64)
 
@@ -231,7 +231,7 @@ nothing more.
 python3 adapters/claude-code/claude/tools/predecessor-context.py \
   --plan <execution-plan.yaml> \
   --task <current-task-id> \
-  --phase <ba|plan|testplan|implement|review|qa>
+  --phase <ba|ux|plan|testplan|implement|review|qa>
 ```
 
 Phase profiles (what the helper emits per dependency):
@@ -239,6 +239,7 @@ Phase profiles (what the helper emits per dependency):
 | Phase | Decision shadow | Interfaces | Tests added | Diff stat | Full diff | Symbol map |
 |-------|---|---|---|---|---|---|
 | `/ba` | ✓ | | | | | |
+| `/ux` | ✓ | ✓ | | | | |
 | `/plan` | ✓ | ✓ | | ✓ | | ✓ |
 | `/testplan` | | ✓ | ✓ | | | |
 | `/implement` | ✓ | ✓ | | ✓ | ✓ | ✓ |

@@ -279,6 +279,62 @@ check_not "T9.3: /qa omits constraints"    grep -q "constraints:" <<<"$out"
 check_not "T9.4: /qa omits diff body"      grep -q "^  diff:" <<<"$out"
 
 # ═══════════════════════════════════════════════════════════════════════
+# T9b: /ux phase — shadow + interfaces, no tests_added, no diff
+# (ux designs against predecessor constraints and contracts, never diffs)
+# ═══════════════════════════════════════════════════════════════════════
+ec=0
+out=$(python3 "$HELPER" --plan "$T6/plan.yaml" --task consumer --phase ux --repo-root "$T6" 2>"$T6/err") || ec=$?
+check "T9b.0: /ux is a known phase (exit 0)" test "${ec:-0}" -eq 0
+check "T9b.1: /ux shows constraints"   grep -q "Always validate input" <<<"$out"
+check "T9b.2: /ux shows interfaces"    grep -q "foo_func" <<<"$out"
+check_not "T9b.3: /ux omits tests_added" grep -q "tests/test_foo.py" <<<"$out"
+check_not "T9b.4: /ux omits diff body"   grep -q "^  diff:" <<<"$out"
+
+# ═══════════════════════════════════════════════════════════════════════
+# T9c: snapshot-only dep (autopilot-produced) — mechanical sections serve,
+# shadow-wanting phases get an explicit pointer instead of silence
+# ═══════════════════════════════════════════════════════════════════════
+T9C=$(new_tmp)
+write_plan "$T9C" "
+  - id: dep1
+    name: x
+    task_type: development
+    status: done
+    what: x
+    why: y
+    where: {modify: []}
+    acceptance: [a]
+    prompt: /start dep1
+    depends: []
+    codebase_snapshot:
+      commit_ref: abc123def456
+      modules_changed:
+        - path: src/foo.py
+          role: \"foo helper\"
+          lines: 10
+      interfaces_introduced:
+        - name: foo_func
+          defined_in: src/foo.py
+      tests_added:
+        - tests/test_foo.py
+  - id: consumer
+    name: y
+    task_type: development
+    status: pending
+    what: x
+    why: y
+    where: {modify: []}
+    acceptance: [a]
+    prompt: /start consumer
+    depends: [dep1]"
+out=$(python3 "$HELPER" --plan "$T9C/plan.yaml" --task consumer --phase ba --repo-root "$T9C" 2>"$T9C/err")
+check "T9c.1: /ba gets shadow pointer note"  grep -qi "decision shadow not recorded" <<<"$out"
+check_not "T9c.2: no full fallback marker"   grep -q "no codebase_snapshot/predecessor_context" <<<"$out"
+out=$(python3 "$HELPER" --plan "$T9C/plan.yaml" --task consumer --phase qa --repo-root "$T9C" 2>"$T9C/err")
+check_not "T9c.3: /qa (no shadow wanted) has no note" grep -qi "decision shadow not recorded" <<<"$out"
+check "T9c.4: /qa still gets tests_added"    grep -q "tests/test_foo.py" <<<"$out"
+
+# ═══════════════════════════════════════════════════════════════════════
 # T10: incomplete (status=pending) dep → skipped silently
 # ═══════════════════════════════════════════════════════════════════════
 T10=$(new_tmp)

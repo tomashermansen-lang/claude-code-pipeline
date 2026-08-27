@@ -128,6 +128,18 @@ assert 'Write' not in tokens, f'Write present in tools={tokens}'
 }
 check "A5: tools excludes Edit and Write" a5_tools_excludes_edit_and_write
 
+a6_max_turns_is_25() {
+  # Raised 15 → 25 (2026-08-27) after two live max-turns exhaustions:
+  # fortune run test-plan phase and create-runner ba phase both burned
+  # the budget on investigation and never emitted the verdict JSON.
+  extract_frontmatter | python3 -c "
+import sys, yaml
+d = yaml.safe_load(sys.stdin.read()) or {}
+assert d.get('maxTurns') == 25, f\"maxTurns={d.get('maxTurns')}, expected 25\"
+" 2>&1
+}
+check "A6: maxTurns is 25" a6_max_turns_is_25
+
 # -----------------------------------------------------------------------------
 # Body checks (Scenario B → REQ-4, REQ-5, REQ-6)
 # -----------------------------------------------------------------------------
@@ -139,6 +151,18 @@ b1_body_contains_phase_result_field_names() {
   return 0
 }
 check "B1: body contains 5 phase_result field names" b1_body_contains_phase_result_field_names
+
+b0_body_contains_turn_budget_rule() {
+  # The convergence rule that pairs with the 25-turn budget: without it,
+  # a bigger budget just moves the exhaustion point (the agent keeps
+  # investigating until the wall). The rule forces verdict emission
+  # before the wall so the wire never has to write an
+  # assessor-unavailable fallback for a session that was actually alive.
+  body_has_substring "Turn budget" || { echo "  body missing 'Turn budget' section"; return 1; }
+  body_has_substring "turn 20" || { echo "  body missing the turn-20 convergence rule"; return 1; }
+  return 0
+}
+check "B0: body contains turn-budget convergence rule" b0_body_contains_turn_budget_rule
 
 b2_body_contains_enum_constraints() {
   body_has_substring "aligned | deviated" || { echo "  body missing 'aligned | deviated'"; return 1; }

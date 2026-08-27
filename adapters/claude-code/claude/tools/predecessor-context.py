@@ -18,7 +18,7 @@ existing artifact-read behavior path so callers can incrementally migrate.
 Usage:
   python3 predecessor-context.py --plan <execution-plan.yaml> \\
                                  --task <task-id> \\
-                                 --phase <ba|plan|testplan|implement|review|qa> \\
+                                 --phase <ba|ux|plan|testplan|implement|review|qa> \\
                                  [--max-lines-per-dep N] \\
                                  [--repo-root <path>]
 
@@ -43,6 +43,7 @@ except ImportError:
 
 PHASE_PROFILES = {
     "ba":         {"shadow": True,  "interfaces": False, "tests": False, "diff_stat": False, "diff_full": False, "symbol_map": False},
+    "ux":         {"shadow": True,  "interfaces": True,  "tests": False, "diff_stat": False, "diff_full": False, "symbol_map": False},
     "plan":       {"shadow": True,  "interfaces": True,  "tests": False, "diff_stat": True,  "diff_full": False, "symbol_map": True},
     "testplan":   {"shadow": False, "interfaces": True,  "tests": True,  "diff_stat": False, "diff_full": False, "symbol_map": False},
     "implement":  {"shadow": True,  "interfaces": True,  "tests": False, "diff_stat": True,  "diff_full": True,  "symbol_map": True},
@@ -246,6 +247,16 @@ def _format_dep_block(
     sections: list[str] = []
     if profile["shadow"] and pc:
         sections.extend(_format_shadow(pc, max_lines_per_dep))
+    elif profile["shadow"] and cs:
+        # Autopilot-completed dep: commit-finalize.sh populates the
+        # mechanical codebase_snapshot but the decision shadow needs an
+        # interactive /done session. Point the caller at the artifacts
+        # instead of silently serving an empty shadow section.
+        sections.append(
+            "  [decision shadow not recorded — for constraints/rejected/"
+            f"contract read docs/DONE_Feature_{dep_id}/"
+            "REQUIREMENTS.md + PLAN.md + REVIEW.md]"
+        )
     if profile["interfaces"] and cs:
         sections.extend(_format_modules(cs))
         sections.extend(_format_interfaces(cs))

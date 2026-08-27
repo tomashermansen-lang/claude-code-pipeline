@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { renderHook, waitFor } from '@testing-library/react'
+import { renderHook, waitFor, act } from '@testing-library/react'
 import { useStreamPolling } from '../hooks/useStreamPolling'
 import type { StreamEvent } from '../types'
 
@@ -61,6 +61,61 @@ describe('useStreamPolling', () => {
     const secondCallUrl = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[1][0]
     expect(secondCallUrl).toContain('&offset=100')
     expect(secondCallUrl).not.toContain('tail=')
+  })
+
+  it('backfill #1: large stream → tail paint, then one offset=0 full re-read replaces events', async () => {
+    /* Session-viewer fix 2026-07-18: the 256KiB cold-load tail meant a
+       2.7MB stream only ever showed its final ~10% — the operator saw
+       "the session since the dashboard restarted" instead of the full
+       worktree-build → finalize history. When the first response's
+       offset proves history was skipped (offset > INITIAL_TAIL_BYTES),
+       the next tick re-reads from offset 0 with no tail and REPLACES
+       the event list. */
+    vi.useFakeTimers()
+    const tailEvents = [{ ...phaseEvent, phase: 'QA' }]
+    const fullEvents = [phaseEvent, { ...phaseEvent, phase: 'QA' }]
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true, status: 200,
+        json: () => Promise.resolve({ events: tailEvents, offset: 2_000_000 }),
+      })
+      .mockResolvedValueOnce({
+        ok: true, status: 200,
+        json: () => Promise.resolve({ events: fullEvents, offset: 2_000_100 }),
+      })
+      .mockResolvedValue({
+        ok: true, status: 200,
+        json: () => Promise.resolve({ events: [], offset: 2_000_100 }),
+      })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { result } = renderHook(() => useStreamPolling('/api/test?project=X'))
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })     // tail paint
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500) })  // backfill
+    const secondCallUrl = fetchMock.mock.calls[1][0] as string
+    expect(secondCallUrl).toContain('&offset=0')
+    expect(secondCallUrl).not.toContain('tail=')
+    // Replaced, not appended: full history in order, no duplicated tail.
+    expect(result.current.events.map((e) => e.phase)).toEqual(['BA', 'QA'])
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500) })  // back to live tailing
+    expect(fetchMock.mock.calls[2][0]).toContain('&offset=2000100')
+  })
+
+  it('backfill #2: small stream (offset below tail budget) never re-reads from 0', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true, status: 200,
+      json: () => Promise.resolve({ events: [phaseEvent], offset: 100 }),
+    }))
+
+    renderHook(() => useStreamPolling('/api/test?project=X'))
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
+    const secondCallUrl = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[1][0] as string
+    expect(secondCallUrl).toContain('&offset=100')
   })
 
   it('C5a.3: accumulates events', async () => {
@@ -158,14 +213,12 @@ describe('useStreamPolling', () => {
 
   it('C5a.2: second fetch uses updated offset from first response', async () => {
     vi.useFakeTimers()
-    let callCount = 0
-    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => {
-      callCount++
-      return Promise.resolve({
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() =>
+      Promise.resolve({
         ok: true, status: 200,
         json: () => Promise.resolve({ events: [phaseEvent], offset: 100 }),
-      })
-    }))
+      }),
+    ))
 
     renderHook(() => useStreamPolling('/api/test?project=X'))
 

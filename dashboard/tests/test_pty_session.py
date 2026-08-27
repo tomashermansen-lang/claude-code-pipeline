@@ -119,10 +119,12 @@ class FakeSpawner:
 
     def __init__(self, handles: list[FakeHandle] | None = None) -> None:
         self.spawn_calls: list[list[str]] = []
+        self.spawn_dimensions: list[tuple[int, int]] = []
         self.handles: list[FakeHandle] = handles if handles is not None else [FakeHandle()]
 
-    def spawn(self, argv: Sequence[str]) -> FakeHandle:
+    def spawn(self, argv: Sequence[str], dimensions: tuple[int, int]) -> FakeHandle:
         self.spawn_calls.append(list(argv))
+        self.spawn_dimensions.append(dimensions)
         idx = len(self.spawn_calls) - 1
         if idx >= len(self.handles):
             raise IndexError("FakeSpawner: handles exhausted")
@@ -135,7 +137,7 @@ class RaisingSpawner:
     def __init__(self) -> None:
         self.spawn_calls: list[list[str]] = []
 
-    def spawn(self, argv: Sequence[str]) -> Any:
+    def spawn(self, argv: Sequence[str], dimensions: tuple[int, int]) -> Any:
         self.spawn_calls.append(list(argv))
         raise FileNotFoundError("tmux")
 
@@ -173,6 +175,24 @@ def _reset_warn_filter_autouse() -> None:
     no-state invariant is grep-discoverable.
     """
     return None
+
+
+# Original probe captured at import time so TestWindowSizeProbe can
+# exercise the real parsing logic while the autouse fixture below
+# stubs the module attribute for every other test.
+_ORIG_PROBE_WINDOW_SIZE = pty_session._probe_window_size
+
+
+@pytest.fixture(autouse=True)
+def _stub_window_size_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep unit tests hermetic — never shell out to a real tmux.
+
+    ``RealPtySession.__init__`` probes the tmux window size before
+    spawning; returning ``None`` here routes every test through the
+    deterministic ``(_DEFAULT_PTY_COLS, _DEFAULT_PTY_ROWS)`` fallback.
+    Dimension tests override with their own monkeypatch.
+    """
+    monkeypatch.setattr(pty_session, "_probe_window_size", lambda name: None)
 
 
 # ---------------------------------------------------------------------------
@@ -702,6 +722,131 @@ class TestRealPtySession:
 
 
 # ---------------------------------------------------------------------------
+# TestPtyDimensions (terminal-geometry sync — D1-D6)
+# ---------------------------------------------------------------------------
+
+
+class TestPtyDimensions:
+    """The viewer pty MUST mirror the tmux window's geometry.
+
+    ptyprocess defaults to 24x80; attaching at that size makes tmux
+    (window-size=latest) shrink the window and emit redraws for a grid
+    the xterm.js viewer does not have — the scattered-fragment
+    rendering observed on the Pipeline subview terminal.
+    """
+
+    async def test_d1_probe_result_flows_to_spawner_dimensions(
+        self, monkeypatch: pytest.MonkeyPatch, fake_spawner: FakeSpawner
+    ) -> None:
+        monkeypatch.setattr(pty_session, "_probe_window_size", lambda name: (137, 43))
+        session = RealPtySession("autopilot-pty-session-helper", spawner=fake_spawner)
+        try:
+            # ptyprocess convention is (rows, cols).
+            assert fake_spawner.spawn_dimensions == [(43, 137)]
+        finally:
+            session.close()
+
+    async def test_d2_probe_failure_falls_back_to_session_creation_size(
+        self, fake_spawner: FakeSpawner
+    ) -> None:
+        # autouse fixture stubs the probe to None → fallback path.
+        session = RealPtySession("autopilot-pty-session-helper", spawner=fake_spawner)
+        try:
+            assert fake_spawner.spawn_dimensions == [
+                (pty_session._DEFAULT_PTY_ROWS, pty_session._DEFAULT_PTY_COLS)
+            ]
+        finally:
+            session.close()
+
+    async def test_d3_dimensions_property_is_cols_rows(
+        self, monkeypatch: pytest.MonkeyPatch, fake_spawner: FakeSpawner
+    ) -> None:
+        monkeypatch.setattr(pty_session, "_probe_window_size", lambda name: (137, 43))
+        session = RealPtySession("autopilot-pty-session-helper", spawner=fake_spawner)
+        try:
+            assert session.dimensions == (137, 43)
+        finally:
+            session.close()
+
+    async def test_d4_fake_dimensions_default_and_override(self) -> None:
+        fake_default = FakePtySession([])
+        assert fake_default.dimensions == (
+            pty_session._DEFAULT_PTY_COLS,
+            pty_session._DEFAULT_PTY_ROWS,
+        )
+        fake_default.close()
+        fake_custom = FakePtySession([], dimensions=(80, 24))
+        assert fake_custom.dimensions == (80, 24)
+        fake_custom.close()
+
+    async def test_d5_protocol_declares_dimensions(self) -> None:
+        # Liskov: both implementations satisfy the extended Protocol
+        # (runtime_checkable checks member presence).
+        assert "dimensions" in dir(PtySession)
+        fake = FakePtySession([])
+        try:
+            assert isinstance(fake, PtySession)
+        finally:
+            fake.close()
+
+    def test_d6_fallback_matches_tmux_session_creation_size(self) -> None:
+        """The fallback literals mirror `-x 200 -y 50` in
+        tmux_session.start_session. test_m6 forbids importing
+        tmux_session from pty_session, so the sync is pinned here."""
+        from dashboard.server import tmux_session
+
+        source = Path(tmux_session.__file__).read_text()
+        assert f'"-x", "{pty_session._DEFAULT_PTY_COLS}", "-y", "{pty_session._DEFAULT_PTY_ROWS}",' in source
+
+
+# ---------------------------------------------------------------------------
+# TestWindowSizeProbe (P1-P4) — exercises the ORIGINAL probe function;
+# the autouse fixture stubs the module attribute, not this reference.
+# ---------------------------------------------------------------------------
+
+
+class TestWindowSizeProbe:
+    def _patch_run(
+        self, monkeypatch: pytest.MonkeyPatch, *, returncode: int = 0, stdout: bytes = b""
+    ) -> list[list[str]]:
+        captured: list[list[str]] = []
+
+        def fake_run(argv: list[str], **kwargs: object) -> object:
+            captured.append(argv)
+            from types import SimpleNamespace
+
+            return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=b"")
+
+        monkeypatch.setattr(pty_session.subprocess, "run", fake_run)
+        return captured
+
+    def test_p1_parses_display_message_output(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        captured = self._patch_run(monkeypatch, stdout=b"213 57\n")
+        assert _ORIG_PROBE_WINDOW_SIZE("autopilot-foo") == (213, 57)
+        assert captured == [
+            [
+                "tmux", "display-message", "-p", "-t", "autopilot-foo",
+                "#{window_width} #{window_height}",
+            ]
+        ]
+
+    def test_p2_nonzero_exit_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._patch_run(monkeypatch, returncode=1)
+        assert _ORIG_PROBE_WINDOW_SIZE("autopilot-foo") is None
+
+    def test_p3_garbage_output_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._patch_run(monkeypatch, stdout=b"not numbers\n")
+        assert _ORIG_PROBE_WINDOW_SIZE("autopilot-foo") is None
+
+    def test_p4_pathological_sizes_are_clamped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._patch_run(monkeypatch, stdout=b"99999 1\n")
+        assert _ORIG_PROBE_WINDOW_SIZE("autopilot-foo") == (
+            pty_session._MAX_PTY_COLS,
+            pty_session._MIN_PTY_ROWS,
+        )
+
+
+# ---------------------------------------------------------------------------
 # TestScrollbackCapture (controls-06 #15 — Sb1-Sb6)
 # ---------------------------------------------------------------------------
 
@@ -729,7 +874,9 @@ class TestScrollbackCapture:
         session = RealPtySession("autopilot-pty-session-helper", spawner=fake_spawner)
         try:
             result = session.current_scrollback()
-            assert result == b"history\n"
+            # capture-pane emits LF-only lines; the helper normalizes
+            # to CRLF for xterm (see test_sb7).
+            assert result == b"history\r\n"
             assert len(captured_argv) == 1
             assert captured_argv[0] == [
                 "tmux", "capture-pane", "-p", "-e", "-J",
@@ -796,7 +943,29 @@ class TestScrollbackCapture:
         )
         session = RealPtySession("autopilot-pty-session-helper", spawner=fake_spawner)
         try:
-            assert session.current_scrollback() == ansi
+            assert session.current_scrollback() == b"\x1b[31mred\x1b[0m\r\n"
+        finally:
+            session.close()
+
+    async def test_sb7_lf_only_capture_normalized_to_crlf(
+        self, monkeypatch: pytest.MonkeyPatch, fake_spawner: FakeSpawner
+    ) -> None:
+        """capture-pane emits LF-terminated lines; xterm.js treats a
+        bare \\n as line-feed WITHOUT carriage return, so an
+        unnormalized seed renders as a rightward "staircase" (each
+        line starts at the previous line's end column). The helper
+        MUST emit CRLF — idempotently, so an already-CRLF byte pair
+        is not doubled."""
+        from types import SimpleNamespace
+        monkeypatch.setattr(
+            pty_session.subprocess, "run",
+            lambda *_a, **_kw: SimpleNamespace(
+                returncode=0, stdout=b"one\ntwo\r\nthree\n", stderr=b""
+            ),
+        )
+        session = RealPtySession("autopilot-pty-session-helper", spawner=fake_spawner)
+        try:
+            assert session.current_scrollback() == b"one\r\ntwo\r\nthree\r\n"
         finally:
             session.close()
 

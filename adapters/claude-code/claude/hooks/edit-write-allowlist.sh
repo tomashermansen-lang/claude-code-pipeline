@@ -7,7 +7,11 @@
 # the allowlist in user-space — same effect, no kernel guarantee.
 #
 # ALLOWLIST mirrors sandbox.filesystem.allowWrite in settings.json so Bash
-# and Edit/Write/NotebookEdit have the same write-grænse.
+# and Edit/Write/NotebookEdit have the same write-grænse. ONE deliberate
+# divergence: the auto-memory carve-out below allows Write into
+# ~/.claude/projects/<slug>/memory/ (the harness's persistent-memory
+# feature), which the Bash sandbox still denies — memory writes go through
+# the Write tool, never Bash.
 #
 # Returns exit 2 to deny with stderr feedback to Claude (per Claude Code
 # PreToolUse contract). Returns 0 on allow or graceful no-op (missing
@@ -80,6 +84,17 @@ EOF
         exit 2
     fi
 done
+
+# Auto-memory carve-out: the harness's persistent-memory feature writes
+# learnings to ~/.claude/projects/<project-slug>/memory/. Allow ONLY that
+# subdirectory — the rest of projects/ holds session transcripts the agent
+# has no reason to modify. The slug is exactly one path segment ([^/]+).
+# Runs AFTER the explicit-deny loop (defense in depth) and matches on the
+# canonicalized path, so traversal (memory/../x) cannot escape it.
+MEMORY_RE="^${HOME}/\.claude/projects/[^/]+/memory/.+"
+if [[ "$CANONICAL" =~ $MEMORY_RE ]]; then
+    exit 0
+fi
 
 # Allowlist: every prefix that matches sandbox.filesystem.allowWrite.
 # Trailing slash stripped; matching is "exact OR prefix-with-slash" so that

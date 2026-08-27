@@ -53,7 +53,7 @@ check "T1.1: DEFAULT_MODEL_PER_PHASE declared" \
 # ───── T2: default applies when MODEL_PER_PHASE is unset ─────
 out=$(src_fn 'unset MODEL_PER_PHASE; get_model_for_phase ba')
 check "T2.1: unset MODEL_PER_PHASE → ba routes to sonnet" \
-  grep -q 'claude-sonnet-4-6' <<<"$out"
+  grep -q 'claude-sonnet-5' <<<"$out"
 
 out=$(src_fn 'unset MODEL_PER_PHASE; get_model_for_phase static-analysis')
 check "T2.2: unset MODEL_PER_PHASE → static-analysis routes to haiku" \
@@ -61,7 +61,7 @@ check "T2.2: unset MODEL_PER_PHASE → static-analysis routes to haiku" \
 
 out=$(src_fn 'unset MODEL_PER_PHASE; get_model_for_phase implement')
 check "T2.3: unset MODEL_PER_PHASE → implement routes to sonnet" \
-  grep -q 'claude-sonnet-4-6' <<<"$out"
+  grep -q 'claude-sonnet-5' <<<"$out"
 
 # ───── T3: explicit MODEL_PER_PHASE override beats default ─────
 out=$(src_fn 'MODEL_PER_PHASE="ba=claude-opus-4-7"; get_model_for_phase ba')

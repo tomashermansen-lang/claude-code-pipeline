@@ -27,7 +27,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import dashboard.server.feature_helpers as fh
-from dashboard.server import plan_helpers
+from dashboard.server import autopilot_helpers, plan_helpers
 
 _discover_from_docs = fh._discover_from_docs
 _guess_project_root = fh._guess_project_root
@@ -41,8 +41,34 @@ class TmpDirMixin:
     def setUp(self):
         self._tmp_dir = tempfile.mkdtemp(prefix="feature-helpers-test-")
         self.tmp_path = Path(self._tmp_dir)
+        # Hermetic root isolation. Without this, every
+        # discover_features() / find_plans() call in the suite scans the
+        # developer's REAL $PROJECTS_ROOT — ~20s per call while an
+        # autopilot chain is fattening a docs/INPROGRESS_* folder —
+        # which crawls the file from seconds to ~10 minutes AND expires
+        # the 3s feature cache mid-test (the call_count/TTL flakes seen
+        # 2026-07-18). PROJECTS_ROOT is read at import time as a module
+        # constant in autopilot_helpers and plan_helpers, so the env var
+        # alone is not enough — patch the constants too.
+        self._root_patches = [
+            mock.patch.dict(os.environ, {"PROJECTS_ROOT": str(self.tmp_path)}),
+            mock.patch.object(autopilot_helpers, "PROJECTS_ROOT", self.tmp_path),
+            mock.patch.object(plan_helpers, "PROJECTS_ROOT", self.tmp_path),
+        ]
+        for p in self._root_patches:
+            p.start()
+        # Roots differ per test now — never let a <3s-old cache entry
+        # from the previous test's tmp root leak into this one.
+        # (Inline reset: the module-level _reset_cache helper is defined
+        # further down this file.)
+        fh._cache["data"] = []
+        fh._cache["ts"] = 0
 
     def tearDown(self):
+        fh._cache["data"] = []
+        fh._cache["ts"] = 0
+        for p in reversed(self._root_patches):
+            p.stop()
         shutil.rmtree(self._tmp_dir, ignore_errors=True)
 
 
@@ -802,13 +828,20 @@ class TestDiscoverFeaturesEndToEnd(TmpDirMixin, unittest.TestCase):
     def test_cache_ttl_unchanged(self):
         _seed_pending(self.main, "p1", ["REQUIREMENTS.md"])
 
-        first = fh.discover_features()
-        self.assertEqual(len(first), 1)
+        # Freeze the TTL clock — the real 3s window is a wall-clock
+        # race: on a slow host (or sandboxed CI shell) the git-heavy
+        # seeding below can exceed _CACHE_TTL and the "cached call"
+        # legitimately re-scans, flipping this test red without any
+        # code change. Deterministic time removes the race.
+        frozen_now = [1_000_000.0]
+        with mock.patch.object(fh.time, "time", side_effect=lambda: frozen_now[0]):
+            first = fh.discover_features()
+            self.assertEqual(len(first), 1)
 
-        # Add a new fixture — cached call must NOT see it.
-        _seed_pending(self.main, "p2", ["REQUIREMENTS.md"])
-        second = fh.discover_features()
-        self.assertEqual([f["name"] for f in second], [f["name"] for f in first])
+            # Add a new fixture — cached call must NOT see it.
+            _seed_pending(self.main, "p2", ["REQUIREMENTS.md"])
+            second = fh.discover_features()
+            self.assertEqual([f["name"] for f in second], [f["name"] for f in first])
 
         # Reset cache and verify the new fixture appears.
         _reset_cache()

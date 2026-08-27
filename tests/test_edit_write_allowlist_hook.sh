@@ -227,6 +227,25 @@ check "T30 explicit-deny declared and processed BEFORE allowlist" \
     test_explicit_deny_runs_before_allowlist
 
 # =============================================================================
+# Auto-memory carve-out — ~/.claude/projects/<slug>/memory/ only
+# =============================================================================
+
+check "T31 allow: ~/.claude/projects/<slug>/memory/MEMORY.md (auto-memory index)" \
+    assert_hook_exit 0 "$HOME/.claude/projects/-Users-x-Projekter-foo/memory/MEMORY.md"
+
+check "T32 allow: ~/.claude/projects/<slug>/memory/learning.md (auto-memory entry)" \
+    assert_hook_exit 0 "$HOME/.claude/projects/-Users-x-Projekter-foo/memory/learning.md"
+
+check "T33 deny: ~/.claude/projects/<slug>/transcript.jsonl (transcripts are not memory)" \
+    assert_hook_exit 2 "$HOME/.claude/projects/-Users-x-Projekter-foo/transcript.jsonl"
+
+check "T34 deny: ~/.claude/projects/a/b/memory/x.md (slug must be exactly one segment)" \
+    assert_hook_exit 2 "$HOME/.claude/projects/a/b/memory/x.md"
+
+check "T35 deny: traversal memory/../session.jsonl escapes the carve-out" \
+    assert_hook_exit 2 "$HOME/.claude/projects/-Users-x-Projekter-foo/memory/../session.jsonl"
+
+# =============================================================================
 # Summary
 # =============================================================================
 

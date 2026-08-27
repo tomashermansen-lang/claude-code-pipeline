@@ -32,6 +32,7 @@ interface SpyTerminalInstance {
   options: unknown
   open: ReturnType<typeof vi.fn>
   write: ReturnType<typeof vi.fn>
+  resize: ReturnType<typeof vi.fn>
   dispose: ReturnType<typeof vi.fn>
   loadAddon: ReturnType<typeof vi.fn>
   getSelection: ReturnType<typeof vi.fn>
@@ -57,6 +58,7 @@ const { useTerminalSocketMock, SpyTerminal, SpyFitAddon } = vi.hoisted(() => {
       options,
       open: vi.fn(),
       write: vi.fn(),
+      resize: vi.fn(),
       dispose: vi.fn(),
       loadAddon: vi.fn(),
       getSelection: vi.fn(() => ''),
@@ -101,6 +103,7 @@ function makeHookState(
     sendDisabled: true,
     reconnectAttempt: 0,
     bufferOverflow: null,
+    terminalSize: null,
     ...overrides,
   }
 }
@@ -839,7 +842,7 @@ describe('Group 8 — Detach button', () => {
   })
 
   it('T-A8.3: detach button is visible in every status', () => {
-    const statuses: UseTerminalSocket['status'][] = ['idle', 'connecting', 'connected', 'reconnecting', 'lost']
+    const statuses: UseTerminalSocket['status'][] = ['idle', 'connecting', 'connected', 'reconnecting', 'lost', 'notRunning']
     for (const s of statuses) {
       cleanup()
       setMockState({ status: s })
@@ -866,5 +869,72 @@ describe('Group 9 — source guards', () => {
     // assertion records the project-convention path so a future
     // discovery-time move surfaces the precedent.
     expect(__filename).toMatch(/\/src\/__tests__\/TerminalPanel\.test\.tsx$/)
+  })
+})
+
+// =====================================================================
+// Group 10 — Geometry sync (terminal_size sentinel) + notRunning state
+// =====================================================================
+
+describe('Group 10 — geometry sync', () => {
+  it('T-A10.1: terminalSize triggers terminal.resize(cols, rows)', () => {
+    setMockState({ status: 'connected', terminalSize: { cols: 200, rows: 50 } })
+    renderPanel()
+    const inst = SpyTerminal.mock.instances[0] as { resize: ReturnType<typeof vi.fn> }
+    expect(inst.resize).toHaveBeenCalledWith(200, 50)
+  })
+
+  it('T-A10.2: once server-sized, panel fit is suppressed (grid mirrors the pty, not the panel)', async () => {
+    setMockState({ status: 'connected', terminalSize: { cols: 200, rows: 50 } })
+    renderPanel()
+    const fInst = SpyFitAddon.mock.instances[0] as { fit: ReturnType<typeof vi.fn> }
+    act(() => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      resizeCb?.([{ contentRect: { width: 100, height: 100 } } as any] as any, {} as any)
+    })
+    // Let any scheduled rAF fire before asserting the negative.
+    await act(async () => {
+      await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(null)))
+    })
+    expect(fInst.fit).not.toHaveBeenCalled()
+  })
+
+  it('T-A10.3: without terminalSize the fit-to-panel fallback still runs', async () => {
+    setMockState({ status: 'connected', terminalSize: null })
+    renderPanel()
+    await waitFor(() => {
+      const fInst = SpyFitAddon.mock.instances[0] as { fit: ReturnType<typeof vi.fn> }
+      expect(fInst.fit).toHaveBeenCalled()
+    })
+  })
+})
+
+describe('Group 11 — notRunning state', () => {
+  it('T-A11.1: status=notRunning renders neutral placeholder, no lost alert', () => {
+    setMockState({ status: 'notRunning' })
+    renderPanel()
+    expect(
+      screen.getByTestId('terminal-not-running-placeholder'),
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('terminal-lost-alert')).toBeNull()
+    expect(screen.queryByTestId('terminal-reconnecting-alert')).toBeNull()
+    expect(screen.queryByTestId('terminal-waiting-banner')).toBeNull()
+  })
+
+  it('T-A11.2: status pill shows a human label for notRunning', () => {
+    setMockState({ status: 'notRunning' })
+    renderPanel()
+    const pill = screen.getByTestId('terminal-status-pill')
+    expect(pill.getAttribute('data-status')).toBe('notRunning')
+    expect(pill.textContent).toContain('not running')
+  })
+
+  it('T-A11.3: status=lost still renders the connection-lost alert (regression)', () => {
+    setMockState({ status: 'lost' })
+    renderPanel()
+    expect(screen.getByTestId('terminal-lost-alert')).toBeInTheDocument()
+    expect(
+      screen.queryByTestId('terminal-not-running-placeholder'),
+    ).toBeNull()
   })
 })

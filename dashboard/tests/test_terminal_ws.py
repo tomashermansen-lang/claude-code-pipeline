@@ -192,6 +192,7 @@ class TestModuleShape:
             "REASON_PTY_BRINGUP",
             "REASON_SUBSCRIBER_CAP",
             "BufferOverflowSentinel",
+            "TerminalSizeSentinel",
         )
 
     def test_m10_reason_constant_values(self) -> None:
@@ -918,12 +919,17 @@ class TestIntegrationHappyPath:
         monkeypatch.setattr(terminal_ws, "_PTY_SESSION_FACTORY", factory)
         url = f"/ws/autopilot/terminal?id=foo&csrf={token}"
         import concurrent.futures
+
         from starlette.websockets import WebSocketDisconnect
 
         received: bytes | None = None
+        sentinel_raw: str | None = None
         try:
             with client.websocket_connect(url) as ws:
-                # First frame should be the scrollback seed (raw bytes).
+                # Geometry-sync: the very first frame is the JSON-text
+                # terminal_size sentinel; the scrollback seed (raw
+                # bytes) follows immediately after.
+                sentinel_raw = ws.receive_text()
                 received = ws.receive_bytes()
         except (asyncio.CancelledError, concurrent.futures.CancelledError):
             pass
@@ -931,9 +937,15 @@ class TestIntegrationHappyPath:
             pass
 
         assert fakes, "factory was never invoked"
+        assert sentinel_raw is not None, "no terminal_size sentinel delivered"
+        assert json.loads(sentinel_raw) == {
+            "type": "terminal_size",
+            "cols": 200,
+            "rows": 50,
+        }
         assert received is not None, "no frame delivered"
         assert received == scrollback_payload, (
-            f"first frame must be the scrollback seed; got {received!r}"
+            f"first binary frame must be the scrollback seed; got {received!r}"
         )
 
     def test_c5c_scrollback_chunked_when_larger_than_batch_threshold(
@@ -994,14 +1006,17 @@ class TestIntegrationHappyPath:
         monkeypatch.setattr(terminal_ws, "_PTY_SESSION_FACTORY", factory)
         url = f"/ws/autopilot/terminal?id=foo&csrf={token}"
         import concurrent.futures
+
         from starlette.websockets import WebSocketDisconnect
 
         chunks: list[bytes] = []
         try:
             with client.websocket_connect(url) as ws:
-                # Drain frames until we have the full payload (or hit
-                # WebSocketDisconnect when the stall keeps no more
-                # data coming).
+                # Consume the geometry sentinel (JSON text) first, then
+                # drain binary frames until we have the full payload
+                # (or hit WebSocketDisconnect when the stall keeps no
+                # more data coming).
+                ws.receive_text()
                 while sum(len(c) for c in chunks) < len(scrollback_payload):
                     chunks.append(ws.receive_bytes())
         except (asyncio.CancelledError, concurrent.futures.CancelledError):
@@ -1021,6 +1036,70 @@ class TestIntegrationHappyPath:
             f"expected scrollback to arrive in multiple chunks; "
             f"got {len(chunks)} chunks of {[len(c) for c in chunks]}B"
         )
+
+    def test_c5d_terminal_size_sentinel_carries_pty_dimensions(
+        self,
+        csrf_client: tuple[TestClient, str],
+        lifecycle_stream: Callable[..., Path],
+        audit_log_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Geometry-sync: each new subscriber's FIRST frame is a
+        JSON-text ``terminal_size`` sentinel carrying the shared
+        pty's (cols, rows) — the authoritative grid xterm.js must
+        resize to. Without it the frontend fits the grid to the
+        panel and renders redraws for a geometry it does not have
+        (the scattered-fragment terminal symptom)."""
+        client, token = csrf_client
+        lifecycle_stream(
+            "autopilot",
+            "foo",
+            [
+                {
+                    "ts": "2026-05-15T12:00:00+00:00",
+                    "type": "lifecycle",
+                    "action": "started",
+                    "target": "foo",
+                    "tmux_session": "autopilot-foo",
+                    "source": "cli",
+                },
+            ],
+        )
+        fakes: list[FakePtySession] = []
+
+        def factory(name: str) -> PtySession:
+            fake = FakePtySession(
+                [],
+                failure_mode="stall",
+                failure_step=0,
+                stall_event=asyncio.Event(),
+                dimensions=(123, 31),
+            )
+            fakes.append(fake)
+            return fake
+
+        monkeypatch.setattr(terminal_ws, "_PTY_SESSION_FACTORY", factory)
+        url = f"/ws/autopilot/terminal?id=foo&csrf={token}"
+        import concurrent.futures
+
+        from starlette.websockets import WebSocketDisconnect
+
+        sentinel_raw: str | None = None
+        try:
+            with client.websocket_connect(url) as ws:
+                sentinel_raw = ws.receive_text()
+        except (asyncio.CancelledError, concurrent.futures.CancelledError):
+            pass
+        except WebSocketDisconnect:
+            pass
+
+        assert fakes, "factory was never invoked"
+        assert sentinel_raw is not None, "no terminal_size sentinel delivered"
+        assert json.loads(sentinel_raw) == {
+            "type": "terminal_size",
+            "cols": 123,
+            "rows": 31,
+        }
 
 
 class TestIntegrationSubscriberCap:

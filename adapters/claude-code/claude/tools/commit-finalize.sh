@@ -271,12 +271,12 @@ else
     # `find | head -1` form silently misses tasks that live in a
     # non-first INPROGRESS_Plan_*/ when multiple plans coexist.
     POST_MERGE_PLAN=""
-    for candidate in $(find "$MAIN_DIR/docs" -name "execution-plan.yaml" -path "*/INPROGRESS_Plan_*" 2>/dev/null); do
+    while IFS= read -r candidate; do
       if grep -q "^  - id: ${TASK}\$" "$candidate" 2>/dev/null; then
         POST_MERGE_PLAN="$candidate"
         break
       fi
-    done
+    done < <(find "$MAIN_DIR/docs" -name "execution-plan.yaml" -path "*/INPROGRESS_Plan_*" 2>/dev/null)
     if [[ -n "$POST_MERGE_PLAN" && -f "$POST_MERGE_PLAN" ]]; then
       POST_MERGE_UPDATED=$(python3 -c "
 import re, sys
@@ -317,6 +317,19 @@ else:
           git checkout -- "$POST_MERGE_PLAN" 2>/dev/null || true
           step "post_merge_yaml" "fail" "conflict markers in plan YAML; reverted, not committed"
           exit 1
+        fi
+        # Producer step for compact predecessor context (backlog #64):
+        # the autopilot lane has no /done LLM session, so the mechanical
+        # subset of Step 3.5 runs here — commit_ref + modules + interfaces
+        # + tests from the merge commit's first-parent diff. Write-once,
+        # non-blocking: a failure must never abort a finished merge.
+        # Gap found by the pilot-echo-wave smoke run 2026-08-26.
+        if python3 "$COMMIT_FINALIZE_DIR/populate-codebase-snapshot.py" \
+             --plan "$POST_MERGE_PLAN" --task "$TASK" \
+             --commit HEAD --repo-root "$MAIN_DIR" >/dev/null 2>&1; then
+          step "codebase_snapshot" "ok"
+        else
+          step "codebase_snapshot" "skip" "snapshot helper failed (non-blocking)"
         fi
         git add "$POST_MERGE_PLAN" 2>/dev/null || true
         git commit -m "docs(plan): mark ${TASK} done (post-merge)" --no-verify 2>/dev/null || true

@@ -15,6 +15,7 @@ import subprocess
 from pathlib import Path
 
 import jsonschema
+import pytest
 import yaml
 from conftest import REPO_ROOT, run_tool
 
@@ -471,20 +472,35 @@ def test_diff_touches_only_allowed_paths() -> None:
             check=False,
         )
     except FileNotFoundError:
-        import pytest as _pytest
-
-        _pytest.skip("git not available")
+        pytest.skip("git not available")
         return
     if result.returncode != 0:
-        import pytest as _pytest
-
-        _pytest.skip(f"git diff failed: {result.stderr}")
+        pytest.skip(f"git diff failed: {result.stderr}")
         return
     changed = [line for line in result.stdout.splitlines() if line.strip()]
     if not changed:
-        import pytest as _pytest
+        pytest.skip("no diff against main")
+        return
 
-        _pytest.skip("no diff against main")
+    # Scope guard: only enforce grinder-scanner-enable path restrictions when the
+    # diff actually touches grinder or pipeline files. Any other feature branch that
+    # legitimately modifies different paths should not be blocked by this test.
+    _grinder_watched = {
+        "pipeline.yaml",
+        "core/schema/manifest.schema.json",
+        "tests/test_grinder_static.py",
+        "tests/test_validate_manifest.py",
+    }
+    _grinder_prefixes = (
+        "docs/INPROGRESS_Feature_grinder-scanner-enable/",
+        "docs/INPROGRESS_Plan_grinder-full-stack/",
+        "docs/grinder/",
+    )
+    if not any(
+        path in _grinder_watched or path.startswith(_grinder_prefixes)
+        for path in changed
+    ):
+        pytest.skip("diff does not touch grinder-scanner-enable scope; T22 not applicable")
         return
 
     allowed_prefixes = (

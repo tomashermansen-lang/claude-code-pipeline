@@ -47,12 +47,14 @@ run on Anthropic. Both vars unset = byte-identical default. See
 the A/B example, and the denylist rationale.
 
 **Per-phase Anthropic model routing.** Sibling primitive to LOCAL_LLM_ROUTING
-for the Anthropic-paid path. As of 2026-05-24 the **default routing is
-the Sonnet+Haiku combo canary C proved cheapest** (56% under Opus
-baseline, $16.78 vs $38.01 on cost-measurement-baseline): Sonnet 4.6
-for every reasoning phase (BA, plan, testplan, review, implement, QA),
-Haiku 4.5 for the mechanical phases (static-analysis, commit). The
-default lives in `DEFAULT_MODEL_PER_PHASE` in `claude-session-lib.sh`.
+for the Anthropic-paid path. The **default routing is the Sonnet+Haiku
+combo** canary C proved cheapest (56% under Opus baseline, $16.78 vs
+$38.01 on cost-measurement-baseline, 2026-05-24): Sonnet 5 for every
+reasoning phase (BA, plan, testplan, review, implement, QA), Haiku 4.5
+for the mechanical phases (static-analysis, commit). Reasoning phases
+bumped Sonnet 4.6 → Sonnet 5 on 2026-08-25 (operator decision, same
+price tier — not canary-validated like the 4.6 combo). The default
+lives in `DEFAULT_MODEL_PER_PHASE` in `claude-session-lib.sh`.
 
 Override surfaces, narrowest to broadest:
 - **Per-task** — set `runner.env.MODEL_PER_PHASE` on the task in the
@@ -92,7 +94,7 @@ The `predecessor-context.py` helper produces a phase-tuned compact block
 dependency, replacing the old practice of reading full REQUIREMENTS.md +
 PLAN.md per dep. Producer: `/done` Step 3.5 populates `codebase_snapshot`
 and `predecessor_context` on the completing task. Consumer: phase commands
-(/ba, /plan, /testplan, /implement, /review, /qa) invoke the helper per
+(/ba, /ux, /plan, /testplan, /implement, /review, /qa) invoke the helper per
 their phase profile (see `skills/plan-detection/SKILL.md`). Backward-compat:
 falls back to artifact reads per-dep if metadata is absent. Empirically
 backed by Chroma "Context Rot" (Jul 2025) and arXiv:2602.11988 "Evaluating

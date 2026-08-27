@@ -41,11 +41,17 @@ If not found: proceed standalone (no warnings, no behavior change).
 
 If a plan is loaded and a matching task is found:
 - Run auto-orient (Step 0.6) to understand full project scope and completed work
-- **Run predecessor context loading (Step 0.8)** — read REQUIREMENTS.md, QA_REPORT.md,
-  and DESIGN.md from each completed dependency. Synthesize what was promised vs what
-  was actually delivered, plus established UI patterns. Use this to ensure designs are
-  consistent with predecessor UI, correctly reference actual data contracts (not just
-  planned ones), and account for any drift from original specs.
+- **Run predecessor context loading (Step 0.8)** per the plan-detection
+  skill § Predecessor Context Loading: invoke
+  `python3 adapters/claude-code/claude/tools/predecessor-context.py
+  --plan <execution-plan.yaml> --task <task-id> --phase ux`
+  to get a compact block per completed dependency (decision shadow +
+  interfaces). Use it to ensure designs are consistent with predecessor
+  UI, correctly reference actual data contracts (not just planned
+  ones), and account for any drift from original specs. Fallback: if a
+  dependency shows the fallback marker ("no
+  codebase_snapshot/predecessor_context yet"), read that dep's
+  REQUIREMENTS.md + QA_REPORT.md + DESIGN.md directly.
 - Plan acceptance criteria become additional design targets
 - Use project plan vision/strategy to inform design decisions
 

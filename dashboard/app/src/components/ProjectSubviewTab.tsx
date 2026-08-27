@@ -1,7 +1,10 @@
 import { useMemo, useState } from 'react'
 import Box from '@mui/material/Box'
+import IconButton from '@mui/material/IconButton'
 import Typography from '@mui/material/Typography'
 import Skeleton from '@mui/material/Skeleton'
+import ExpandLessIcon from '@mui/icons-material/ExpandLess'
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import StatusPill from './wf/StatusPill'
 import PlanCompletionBand from './wf/PlanCompletionBand'
 import Pipeline from './Pipeline'
@@ -101,16 +104,14 @@ function ProjectHeader({
     () => (allFeatures ?? []).filter((f) => f.project === projectName),
     [allFeatures, projectName],
   )
-  /* controls-06 #14 — terminal opens by default on the Pipeline
-     subview because this view IS the chain's "live output" destination
-     (drill-down landing page). The operator arrived here by clicking
-     Output on the Plans row OR navigated here directly — either way
-     the live output is what they came to see. The detach affordance
-     on TerminalPanel itself closes the panel and the operator can
-     re-open via the row Output click (which navigates back here AND
-     re-renders this component fresh, defaulting `isTerminalOpen=true`
-     again). */
-  const [isTerminalOpen, setIsTerminalOpen] = useState(true)
+  /* Live output is COLLAPSED by default (reverses the controls-06 #14
+     open-by-default choice): most Pipeline visits are status checks on
+     plans with no running session, where auto-opening a 560px terminal
+     — and its WebSocket — added noise and a spurious connection
+     surface. The header bar below stays always-visible and carries the
+     expand/collapse affordance, so live output is one click away when
+     a chain is actually producing it. */
+  const [isTerminalOpen, setIsTerminalOpen] = useState(false)
 
   const chainId = useMemo(
     () => planDirToChainId(project?.plan_dir ?? ''),
@@ -203,29 +204,31 @@ function ProjectHeader({
           {rowTasksPct}%
         </Typography>
       </Box>
-      {project && showChainControls && isTerminalOpen && (
-        /* controls-06 #14 — "Autochain live output" destination
-           landing. A small heading bar identifies the view, then the
-           TerminalPanel fills the remaining height. The cycle-13
-           explicit height stays so TerminalPanel's
-           `flex: 1, minHeight: 0` resolves to a real pixel value.
-           560px ≈ 28 rows × 20px line-height — taller than the
-           Plans-row mount (which is gone) since this view is
-           dedicated to the live output. */
+      {project && showChainControls && (
+        /* "Autochain live output" destination. The wrapper + heading
+           bar render ALWAYS (so the affordance is discoverable);
+           TerminalPanel mounts only while expanded. When expanded the
+           cycle-13 explicit height stays so TerminalPanel's
+           `flex: 1, minHeight: 0` resolves to a real pixel value —
+           560px ≈ 28 rows × 20px line-height. */
         <Box
           data-testid="terminal-panel-wrapper"
           sx={{ px: 3, py: 1.5, borderBottom: '1px solid', borderColor: 'divider' }}
           style={{
             display: 'flex',
             flexDirection: 'column',
-            height: '560px',
+            height: isTerminalOpen ? '560px' : 'auto',
           }}
         >
           <Box
+            data-testid="live-output-header-bar"
+            onClick={() => setIsTerminalOpen((prev) => !prev)}
             sx={{
-              pb: 0.75, mb: 0.75,
-              borderBottom: '1px solid', borderColor: 'wf.steel',
+              pb: 0.75, mb: isTerminalOpen ? 0.75 : 0,
+              borderBottom: isTerminalOpen ? '1px solid' : 'none',
+              borderColor: 'wf.steel',
               display: 'flex', alignItems: 'center', gap: 1,
+              cursor: 'pointer', userSelect: 'none',
             }}
           >
             <Typography
@@ -238,12 +241,32 @@ function ProjectHeader({
             <Typography variant="wfLabel" color="text.secondary">
               · {projectName}
             </Typography>
+            <Box sx={{ flex: 1 }} />
+            <IconButton
+              size="small"
+              data-testid="live-output-toggle"
+              aria-label={isTerminalOpen ? 'Collapse live output' : 'Expand live output'}
+              aria-expanded={isTerminalOpen}
+              onClick={(ev) => {
+                // Header-bar onClick would double-toggle otherwise.
+                ev.stopPropagation()
+                setIsTerminalOpen((prev) => !prev)
+              }}
+            >
+              {isTerminalOpen ? (
+                <ExpandLessIcon fontSize="small" />
+              ) : (
+                <ExpandMoreIcon fontSize="small" />
+              )}
+            </IconButton>
           </Box>
-          <TerminalPanel
-            targetKind="chain"
-            targetId={chainId || null}
-            onDetach={() => setIsTerminalOpen(false)}
-          />
+          {isTerminalOpen && (
+            <TerminalPanel
+              targetKind="chain"
+              targetId={chainId || null}
+              onDetach={() => setIsTerminalOpen(false)}
+            />
+          )}
         </Box>
       )}
     </>

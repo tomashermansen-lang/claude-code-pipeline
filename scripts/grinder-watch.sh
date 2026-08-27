@@ -11,7 +11,7 @@
 
 set -uo pipefail
 
-ROOT="${DOTFILES_ROOT:-$HOME/Projekter/dotfiles}"
+ROOT="/Users/tomashermansen/Projekter/dotfiles"
 STATE="$ROOT/docs/grinder/grinder-state.json"
 EVENTS="$ROOT/docs/grinder/events.ndjson"
 STREAM="$ROOT/docs/grinder/grinder-stream.ndjson"

@@ -865,19 +865,26 @@ _assessor_dispatch_flagged() {
   # assessor subprocess specifically (R-9: pre-existing six-var instance is
   # out of scope on this branch per static-analysis-conventions.md Fix Scope).
   # --agent deviation-assessor binds the agent at session level so its
-  # frontmatter (model: sonnet, tools: Read,Bash,Grep, maxTurns: 15) governs
+  # frontmatter (model: sonnet, tools: Read,Bash,Grep, maxTurns: 25) governs
   # the session directly. --max-turns and --allowedTools mirror the
   # frontmatter defensively so a stale agent file cannot silently widen
   # scope at runtime.
+  # Input JSON travels via STDIN, never as a positional argument: the
+  # CLI's --allowedTools is variadic ("comma or space-separated"), so a
+  # positional prompt directly after its value is swallowed as a tool
+  # name and claude -p dies with "Input must be provided either through
+  # stdin or as a prompt argument" (every phase of the pilot-echo-wave
+  # and -fortune runs, 2026-08-26 — previously masked by the
+  # Write()-deny-rule settings error).
   # shellcheck disable=SC2086
+  printf '%s' "$prompt" | \
   env -u ALL_PROXY -u HTTPS_PROXY -u HTTP_PROXY -u NO_PROXY \
       -u all_proxy -u https_proxy -u http_proxy -u no_proxy \
     "$timeout_bin" --kill-after=$DEVIATION_TRACKER_KILL_GRACE_S "$assessor_timeout" \
     claude -p \
       --agent deviation-assessor \
-      --max-turns 15 \
+      --max-turns 25 \
       --allowedTools "Read,Bash,Grep" \
-      "$prompt" \
     >"$stdout_file" 2>"$stderr_file" \
     || exit_code=$?
 
@@ -1629,9 +1636,11 @@ compute_local_llm_env_array() {
 # cheapest (56% under Opus baseline, $16.78 vs $38.01 on
 # cost-measurement-baseline). Promoted to the default routing on
 # 2026-05-24 so operators get the cheap-by-default path with no env var
-# work. The combo: Sonnet 4.6 for every reasoning phase (BA, plan,
+# work. The combo: Sonnet for every reasoning phase (BA, plan,
 # testplan, review, implement, QA), Haiku 4.5 for the mechanical phases
-# (static-analysis, commit).
+# (static-analysis, commit). Reasoning phases bumped Sonnet 4.6 →
+# Sonnet 5 on 2026-08-25 (operator decision — same price tier, newer
+# model; NOT canary-validated like the original 4.6 combo).
 #
 # Override surfaces, ordered from narrowest to broadest:
 #   1. runner.env on a per-task basis in the execution plan
@@ -1647,7 +1656,7 @@ compute_local_llm_env_array() {
 # Authoring rule: any phase in PHASE_ORDER must have an entry here so no
 # phase silently falls through to ANTHROPIC_MODEL. Cross-checked by
 # tests/test_default_model_per_phase.sh T6.1.
-DEFAULT_MODEL_PER_PHASE="ba=claude-sonnet-4-6,plan=claude-sonnet-4-6,testplan=claude-sonnet-4-6,review=claude-sonnet-4-6,implement=claude-sonnet-4-6,qa=claude-sonnet-4-6,static-analysis=claude-haiku-4-5,commit=claude-haiku-4-5"
+DEFAULT_MODEL_PER_PHASE="ba=claude-sonnet-5,plan=claude-sonnet-5,testplan=claude-sonnet-5,review=claude-sonnet-5,implement=claude-sonnet-5,qa=claude-sonnet-5,static-analysis=claude-haiku-4-5,commit=claude-haiku-4-5"
 
 get_model_for_phase() {
   local phase="$1"

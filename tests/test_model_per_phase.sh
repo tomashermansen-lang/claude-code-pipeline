@@ -49,7 +49,7 @@ src_fn() {
 # ═══════════════════════════════════════════════════════════════════════
 out=$(src_fn 'unset MODEL_PER_PHASE; get_model_for_phase ba')
 check "T1.1: unset env → falls back to default (sonnet for ba)" \
-  grep -q '^claude-sonnet-4-6$' <<<"$out"
+  grep -q '^claude-sonnet-5$' <<<"$out"
 
 # ═══════════════════════════════════════════════════════════════════════
 # T2: empty env → DISABLED (legacy Opus path, returns notfound)
@@ -71,7 +71,7 @@ check "T3.1: single pair returns model" grep -q "^claude-sonnet-4-6$" <<<"$out"
 # ═══════════════════════════════════════════════════════════════════════
 out=$(src_fn 'MODEL_PER_PHASE="ba=claude-opus-4-7"; get_model_for_phase plan')
 check "T4.1: partial override → unmentioned phase falls back to default" \
-  grep -q '^claude-sonnet-4-6$' <<<"$out"
+  grep -q '^claude-sonnet-5$' <<<"$out"
 
 # ═══════════════════════════════════════════════════════════════════════
 # T5: multi-pair lookup

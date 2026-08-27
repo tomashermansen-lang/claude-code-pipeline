@@ -94,6 +94,21 @@ check "test_commit_finalize_untracked_stash passes" \
 check "grinder-check.sh exits 0 on dotfiles" \
     bash -c "GRINDER_CHECK_PROJECTS='dotfiles|$REPO_DIR' bash adapters/claude-code/claude/tools/grinder-check.sh"
 
+check "test_pilot_init_sandbox passes" \
+    bash tests/test_pilot_init_sandbox.sh
+
+check "test_pilot_echo_timestamp passes" \
+    bash tests/test_pilot_echo_timestamp.sh
+
+check "test_pilot_create_runner passes" \
+    bash tests/test_pilot_create_runner.sh
+
+check "test_pilot_verify_output passes" \
+    bash tests/test_pilot_verify_output.sh
+
+check "test_pilot_retro_feedback passes" \
+    bash tests/test_pilot_retro_feedback.sh
+
 echo ""
 echo "Results: ${passed} passed, ${failed} failed"
 [[ $failed -eq 0 ]]

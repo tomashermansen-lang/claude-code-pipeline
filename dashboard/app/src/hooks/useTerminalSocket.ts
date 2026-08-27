@@ -37,6 +37,11 @@ export type TerminalSocketStatus =
   | 'connected'
   | 'reconnecting'
   | 'lost'
+  /* Server closed 4404 "session not running" — an intentional
+     "nothing to attach to" state (idle/cancelled/completed/failed
+     lifecycle), NOT a connectivity failure. Consumers render a
+     neutral placeholder, never an error alert. */
+  | 'notRunning'
 
 export type TerminalTargetKind = 'autopilot' | 'chain'
 
@@ -57,6 +62,12 @@ export interface UseTerminalSocket {
   sendDisabled: true
   reconnectAttempt: number
   bufferOverflow: { bytesDropped: number; at: number } | null
+  /* Geometry sync — the server's terminal_size sentinel (first frame
+     on every connection) carrying the shared pty's grid. The consumer
+     MUST terminal.resize() to this instead of fitting to the panel;
+     the pty mirrors the tmux window and every redraw byte is
+     addressed to exactly this grid. */
+  terminalSize: { cols: number; rows: number } | null
 }
 
 // === Constants ==========================================================
@@ -112,7 +123,7 @@ function _buildWsUrl(
 function _classifyClose(
   code: number,
   reason: string,
-): 'reconnect' | 'stop' | 'clean' {
+): 'reconnect' | 'stop' | 'clean' | 'not-running' {
   if (code === _WS_CLOSE_NORMAL) return 'clean'
   if (code === _WS_CLOSE_INTERNAL_ERROR) {
     if (_STOP_REASONS_ON_1011.has(reason)) return 'stop'
@@ -122,8 +133,38 @@ function _classifyClose(
   if (code === _WS_CLOSE_TRY_AGAIN_LATER) return 'reconnect'
   if (code === _WS_CLOSE_APP_CSRF) return 'stop'
   if (code === _WS_CLOSE_APP_INVALID_ID) return 'stop'
-  if (code === _WS_CLOSE_APP_NOT_FOUND) return 'stop'
+  /* 4404 is the server's INTENTIONAL "nothing to attach to" close —
+     the target has no running session. Distinct from 'stop' so the
+     panel renders a neutral placeholder instead of "Connection lost". */
+  if (code === _WS_CLOSE_APP_NOT_FOUND) return 'not-running'
   return 'reconnect'
+}
+
+/* Upper bounds mirror the server-side clamp in pty_session.py
+   (_MAX_PTY_COLS / _MAX_PTY_ROWS) with headroom — defends against a
+   corrupt frame resizing xterm to an absurd grid. */
+const _MAX_SENTINEL_COLS = 1000
+const _MAX_SENTINEL_ROWS = 500
+
+function _parseTerminalSize(
+  raw: string,
+): { cols: number; rows: number } | null {
+  let obj: unknown
+  try {
+    obj = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (typeof obj !== 'object' || obj === null) return null
+  const candidate = obj as { type?: unknown; cols?: unknown; rows?: unknown }
+  if (candidate.type !== 'terminal_size') return null
+  if (!Number.isInteger(candidate.cols)) return null
+  if (!Number.isInteger(candidate.rows)) return null
+  const cols = candidate.cols as number
+  const rows = candidate.rows as number
+  if (cols < 1 || cols > _MAX_SENTINEL_COLS) return null
+  if (rows < 1 || rows > _MAX_SENTINEL_ROWS) return null
+  return { cols, rows }
 }
 
 function _parseBufferOverflow(
@@ -171,6 +212,9 @@ export function useTerminalSocket(
   const [bufferOverflow, setBufferOverflow] = useState<
     { bytesDropped: number; at: number } | null
   >(null)
+  const [terminalSize, setTerminalSize] = useState<
+    { cols: number; rows: number } | null
+  >(null)
 
   const wsRef = useRef<WebSocket | null>(null)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -187,6 +231,8 @@ export function useTerminalSocket(
     mountedRef.current = true
     attemptRef.current = 0
     setReconnectAttempt(0)
+    // Target swap invalidates the previous pty's geometry.
+    setTerminalSize(null)
 
     if (targetId === null) {
       setStatus('idle')
@@ -267,6 +313,18 @@ export function useTerminalSocket(
           return
         }
         if (typeof data === 'string') {
+          const size = _parseTerminalSize(data)
+          if (size !== null) {
+            setTerminalSize(size)
+            console.debug({
+              event: 'message-terminal-size',
+              targetKind,
+              targetId,
+              attempt: attemptRef.current,
+              ...size,
+            })
+            return
+          }
           const parsed = _parseBufferOverflow(data)
           if (parsed === null) {
             console.warn('useTerminalSocket: unrecognized text frame')
@@ -294,6 +352,18 @@ export function useTerminalSocket(
           setStatus('idle')
           console.debug({
             event: 'close-clean',
+            targetKind,
+            targetId,
+            attempt: attemptRef.current,
+            code: ev.code,
+            reason: ev.reason,
+          })
+          return
+        }
+        if (decision === 'not-running') {
+          setStatus('notRunning')
+          console.debug({
+            event: 'close-not-running',
             targetKind,
             targetId,
             attempt: attemptRef.current,
@@ -398,6 +468,7 @@ export function useTerminalSocket(
     sendDisabled: true,
     reconnectAttempt,
     bufferOverflow,
+    terminalSize,
   }
 }
 
@@ -410,6 +481,7 @@ export const __test__ = {
   _classifyClose,
   _buildWsUrl,
   _parseBufferOverflow,
+  _parseTerminalSize,
   _REASON_TABLE,
   _STOP_REASONS_ON_1011,
   _BACKOFF_BASE_MS,

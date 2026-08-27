@@ -1233,6 +1233,30 @@ with open('$state_file', 'w') as f:
       rm -f "$exit_file" 2>/dev/null || true
     fi
 
+    # Post-exit reconciliation (2026-07-18): trust the plan over the
+    # exit code. A task whose YAML status is already `done` was fully
+    # finalized — the /done bookend and merge ran — so a non-zero exit
+    # after that is post-success process noise (observed:
+    # pilot-init-sandbox merged cleanly, /done marked it done, then the
+    # process exited 141/SIGPIPE from output-pipe teardown; the chain
+    # called a successful task failed and never evaluated the phase
+    # gate). Exit 2 (blocked) is left alone — blocked paths never reach
+    # status: done. Genuine failures keep status pending/failed in the
+    # YAML and are untouched.
+    if [[ "$exit_code" != "0" && "$exit_code" != "2" ]]; then
+      local reconciled_status
+      reconciled_status=$(get_tasks_json "$yaml_file" | python3 -c "
+import json, sys
+tasks = json.load(sys.stdin)
+print(next((t.get('status', '') for t in tasks if t.get('id') == '$completed_task_id'), ''))
+" 2>/dev/null || true)
+      if [[ "$reconciled_status" == "done" ]]; then
+        log "  ${YELLOW}⚠${NC}  $completed_task_id exited $exit_code but plan says status: done — reclassifying as completed (post-success exit noise, e.g. SIGPIPE)"
+        emit_event "$events_file" "event=task_exit_reclassified" "task=$completed_task_id" "exit_code=$exit_code"
+        exit_code=0
+      fi
+    fi
+
     local duration=$(( $(date +%s) - completed_task_start ))
 
     # Remove from ACTIVE_SLOTS (bash 3.2-safe rebuild)

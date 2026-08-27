@@ -76,6 +76,13 @@ AUTOPILOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${AUTOPILOT_DIR}/lib/claude-session-lib.sh"
 # shellcheck source=lib/merge-lock.sh
 source "${AUTOPILOT_DIR}/lib/merge-lock.sh"
+# shellcheck source=lib/interrupt-trap.sh
+source "${AUTOPILOT_DIR}/lib/interrupt-trap.sh"
+# One Ctrl-C must kill the whole run: claude -p ignores SIGINT in
+# headless mode, so without this trap the phase session + subagents
+# survive the orchestrator as token-burning orphans (observed live,
+# pilot-echo-fortune 2026-08-26).
+autopilot_install_interrupt_trap
 # shellcheck source=lib/phase-selector.sh
 source "${AUTOPILOT_DIR}/lib/phase-selector.sh"
 # shellcheck source=lib/sonar-preflight.sh

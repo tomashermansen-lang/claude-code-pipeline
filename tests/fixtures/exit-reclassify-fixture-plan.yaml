@@ -1,0 +1,86 @@
+schema_version: 2.0.0
+name: exit-reclassify-fixture
+vision: A 1-task plan exercising the chain post-exit reconciliation contract — a stub autopilot that marks its task done in the YAML but exits non-zero (SIGPIPE-style 141) must be reclassified as completed and its phase gate evaluated. Used only by tests/test_chain_exit_reclassify.sh — no production execution.
+users:
+  - tests/test_chain_exit_reclassify.sh driving autopilot-chain.sh against a stubbed AUTOPILOT_CMD
+success_criteria:
+  - id: SC-1
+    description: chain reclassifies a done-in-YAML task with non-zero exit as completed and evaluates the phase gate
+    measurable_via: test
+    verified_at_phase: testplan
+scope:
+  in_scope:
+    - chain post-exit reconciliation (exit code vs YAML status)
+    - gate evaluation after reclassification
+  out_of_scope:
+    - real autopilot.sh invocation
+    - real claude -p invocation
+tech_stack:
+  - bash 3.2
+  - python3
+existing_infrastructure_to_reuse:
+  - adapters/claude-code/claude/tools/autopilot-chain.sh
+test_targets:
+  - id: dotfiles
+    path: .
+    description: this dotfiles repo
+setup:
+  prerequisites:
+    - name: python3
+      verify_cmd: python3 --version
+      expected_exit: 0
+      install_hint: brew install python3
+  runtime_dependencies:
+    - name: pyyaml
+      already_installed: true
+  services_to_provision: []
+  environment_verification:
+    - cmd: python3 --version
+      expected_exit: 0
+      description: ensure python3 reachable
+  out_of_scope:
+    - SonarQube provisioning
+kill_criteria:
+  - id: KC-1
+    description: chain still records task_failed for a task whose YAML status is done
+design_notes:
+  - id: DN-1
+    note: fixture has one pending autopilot task; the stub either marks it done (reclassify case) or leaves it pending (genuine-failure case) before exiting 141
+risks:
+  - id: RSK-1
+    description: fixture drift if the chain launch argv contract changes shape
+    severity: low
+phases:
+  - id: harness
+    name: Harness
+    overview_summary: One-task fixture for chain-side exit-reclassification tests.
+    sequencing_rationale: A single pending task keeps the reconciliation branch the only interesting control flow.
+    tasks:
+      - id: task-a
+        name: Task A
+        task_type: development
+        status: pending
+        autopilot: true
+        pipeline: light
+        what: Stub task whose fake autopilot marks it done in the YAML and then exits 141, mimicking the pilot-init-sandbox SIGPIPE-after-success failure observed 2026-07-18.
+        why: Anchors the chain post-exit reconciliation probe; without a done-in-YAML task exiting non-zero the reclassification branch has nothing to exercise.
+        where:
+          modify:
+            - tests/test_chain_exit_reclassify.sh
+          create: []
+          delete: []
+        acceptance:
+          - When the stub exits 141 after the YAML says done, the chain shall emit task_exit_reclassified and task_completed for task-a.
+          - When the stub exits 141 with the YAML still pending, the chain shall emit task_failed for task-a.
+        prompt: No-op stub for the chain test.
+        estimate:
+          lines_estimate: 1
+          duration_hours: 0
+    gate:
+      name: Harness gate — trivially green once task-a completes
+      checklist:
+        - item: Trivial always-true assertion proving the gate ran after reclassification.
+          check:
+            kind: shell
+            cmd: "true"
+      passed: false

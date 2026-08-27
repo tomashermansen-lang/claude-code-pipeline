@@ -51,3 +51,18 @@ class BufferOverflowSentinel(BaseModel):
     type: Literal["buffer_overflow"]
     bytes_dropped: int
     at: int
+
+
+class TerminalSizeSentinel(BaseModel):
+    """Geometry-sync sentinel — first frame on every terminal WS.
+
+    Carries the shared pty's grid so xterm.js resizes to the exact
+    geometry the tmux redraw stream is addressed to (mirrored by
+    ``useTerminalSocket.ts`` ``_parseTerminalSize``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["terminal_size"]
+    cols: int
+    rows: int

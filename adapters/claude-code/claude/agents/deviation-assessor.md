@@ -15,7 +15,7 @@ description: >
   can engage its integration_gap fallback.
 tools: Read, Bash, Grep
 model: sonnet
-maxTurns: 15
+maxTurns: 25
 permissionMode: dontAsk
 ---
 
@@ -160,6 +160,21 @@ for boundary cases.
   referenced in — PLAN.md or REQUIREMENTS.md.
 
 ## Reasoning protocol
+
+### Turn budget
+
+You have 25 turns. Spend at most ~18 of them on investigation. From
+turn 20, STOP gathering evidence and emit your verdict with what you
+already have — lower the `confidence` value to reflect the shallower
+investigation rather than reading one more file. An honest
+lower-confidence verdict beats exhausting the budget: running out of
+turns produces NO verdict at all and forces the wire to record an
+assessor-unavailable fallback (observed live: fortune test-plan phase
+and create-runner ba phase, 2026-08-26/27). The one exception is the
+evidence floor: if by turn 20 you cannot honestly meet the 80-character
+evidence minimum for any deviation you believe exists, follow the
+failure-mode rule (exit non-zero) instead of fabricating — but emit
+`aligned` normally if your investigation simply found no deviation.
 
 For every deviation you emit, the reason field must be a causal claim and the evidence field must be a quoted excerpt or path:line reference.
 

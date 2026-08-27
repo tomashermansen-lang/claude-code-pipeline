@@ -76,6 +76,16 @@ If not found: proceed standalone (no warnings, no behavior change).
 
 If a plan is loaded and a matching task is found:
 - Run auto-orient (Step 0.6) to understand full project scope and completed work
+- **Run predecessor context loading** per the plan-detection skill
+  § Predecessor Context Loading: invoke
+  `python3 adapters/claude-code/claude/tools/predecessor-context.py
+  --plan <execution-plan.yaml> --task <task-id> --phase implement`
+  to get a compact block per completed dependency (decision shadow +
+  interfaces + diff + symbol map). Navigate predecessor code via the
+  symbol map with `Read --offset --limit` instead of pulling whole
+  files; call predecessor interfaces per their contract instead of
+  reimplementing them. Fallback: if a dependency shows the fallback
+  marker, read its artifacts directly.
 - Plan acceptance criteria become additional TDD test targets
 - Use project plan context to ensure implementation aligns with overall architecture
 

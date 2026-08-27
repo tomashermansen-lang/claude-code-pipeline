@@ -197,9 +197,9 @@ Subject of separate research (see § Research follow-up below):
 
 ## Source data references
 
-- A: `~/Projekter/dotfiles-canary-anthropic-baseline/`
-- B: `~/Projekter/dotfiles-canary-sonnet-routed/`
-- C: `~/Projekter/dotfiles-canary-sonnet-haiku-leancontext/`
+- A: `/Users/tomashermansen/Projekter/dotfiles-canary-anthropic-baseline/`
+- B: `/Users/tomashermansen/Projekter/dotfiles-canary-sonnet-routed/`
+- C: `/Users/tomashermansen/Projekter/dotfiles-canary-sonnet-haiku-leancontext/`
 - All worktrees are local-only branches; none merge to main
 
 ## Research follow-up

@@ -46,6 +46,15 @@ const _OVERFLOW_LABEL = 'Output buffer overflow'
 const _RECONNECTING_LABEL = 'Reconnecting…'
 const _LOST_LABEL = 'Connection lost'
 const _IDLE_PLACEHOLDER = 'No active session attached'
+// 4404 "session not running" — the server's intentional "nothing to
+// attach to" close. Rendered as a neutral placeholder, NEVER as the
+// red connection-lost alert (an idle plan is not a connectivity
+// failure).
+const _NOT_RUNNING_PLACEHOLDER = 'Session not running — no live output'
+// Human-readable pill labels; raw status stays in data-status.
+const _STATUS_PILL_LABELS: Record<string, string> = {
+  notRunning: 'not running',
+}
 const _DETACH_ARIA_LABEL = 'Detach terminal'
 const _CTRL_C_KEY = 'c'
 // controls-06 #14 — when the WS is open but no pty frame has
@@ -62,10 +71,8 @@ export function TerminalPanel({
   targetId,
   onDetach,
 }: Readonly<TerminalPanelProps>): JSX.Element {
-  const { status, frameQueue, drainFrames, bufferOverflow } = useTerminalSocket(
-    targetKind,
-    targetId,
-  )
+  const { status, frameQueue, drainFrames, bufferOverflow, terminalSize } =
+    useTerminalSocket(targetKind, targetId)
 
   const hostRef = useRef<HTMLDivElement | null>(null)
   const terminalRef = useRef<Terminal | null>(null)
@@ -88,6 +95,13 @@ export function TerminalPanel({
      the write loop and double-count frames). */
   const [hasReceivedFrame, setHasReceivedFrame] = useState(false)
   const hasReceivedFrameRef = useRef(false)
+  /* Geometry sync — once the server's terminal_size sentinel arrives,
+     the grid mirrors the shared pty (which mirrors the tmux window)
+     and fit-to-panel MUST stop: every redraw byte on the wire is
+     addressed to exactly that grid; refitting to the panel would
+     re-introduce the scattered-fragment rendering. Checked inside the
+     rAF callback so an already-scheduled fit is also suppressed. */
+  const serverSizedRef = useRef(false)
 
   // Mount-only effect — Terminal construction, addon wiring, key
   // handler, ResizeObserver. Empty deps; targetId changes are
@@ -138,6 +152,7 @@ export function TerminalPanel({
       if (rafRef.current !== null) return
       rafRef.current = globalThis.requestAnimationFrame(() => {
         rafRef.current = null
+        if (serverSizedRef.current) return
         try {
           fitAddon.fit()
         } catch {
@@ -163,6 +178,21 @@ export function TerminalPanel({
       fitAddonRef.current = null
     }
   }, [])
+
+  // Geometry sync — resize the grid to the server's authoritative
+  // pty dimensions and latch fit-suppression. Reconnects re-deliver
+  // the sentinel; resize with unchanged values is a no-op in xterm.
+  useEffect(() => {
+    if (!terminalSize) return
+    const terminal = terminalRef.current
+    if (!terminal) return
+    serverSizedRef.current = true
+    try {
+      terminal.resize(terminalSize.cols, terminalSize.rows)
+    } catch {
+      // jsdom or detached host — resize is best-effort.
+    }
+  }, [terminalSize])
 
   // Frame ingest — controls-07 #9 drains a functional-update queue
   // instead of the old single-slot mailbox. React 18 automatic
@@ -251,7 +281,7 @@ export function TerminalPanel({
                     : '#5A6472',
         }}
       >
-        ● {status}
+        ● {_STATUS_PILL_LABELS[status] ?? status}
       </Box>
       <IconButton
         size="small"
@@ -322,7 +352,10 @@ export function TerminalPanel({
       <Box
         ref={hostRef}
         data-testid="terminal-host"
-        sx={{ flex: 1, minHeight: 0, p: 1, position: 'relative' }}
+        /* overflow:auto — once server-sized, the grid is fixed to the
+           pty geometry; a panel smaller than the grid scrolls instead
+           of clipping (a larger panel simply leaves margin). */
+        sx={{ flex: 1, minHeight: 0, p: 1, position: 'relative', overflow: 'auto' }}
       >
         {status === 'idle' && (
           <Box
@@ -339,6 +372,24 @@ export function TerminalPanel({
           >
             <Typography variant="body2" color="text.secondary">
               {_IDLE_PLACEHOLDER}
+            </Typography>
+          </Box>
+        )}
+        {status === 'notRunning' && (
+          <Box
+            data-testid="terminal-not-running-placeholder"
+            sx={{
+              position: 'absolute',
+              inset: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              pointerEvents: 'none',
+              zIndex: 1,
+            }}
+          >
+            <Typography variant="body2" color="text.secondary">
+              {_NOT_RUNNING_PLACEHOLDER}
             </Typography>
           </Box>
         )}

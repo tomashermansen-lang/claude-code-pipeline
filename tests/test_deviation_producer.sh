@@ -91,6 +91,13 @@ stage_claude_stub() {
 # stays one-line-per-call regardless of multi-line prompt arguments.
 flat=\$(printf '%s ' "\$@" | tr '\n' ' ')
 echo "PWD=\$PWD ARGS=\$flat" >>"$recording_file"
+# Record stdin (the input-JSON transport since the --allowedTools
+# variadic-swallow fix, 2026-08-26). -t guard: only read when stdin is
+# piped/redirected so a stray tty invocation cannot hang on cat.
+if [ ! -t 0 ]; then
+  stdin_flat=\$(cat | tr '\n' ' ')
+  echo "STDIN=\$stdin_flat" >>"$recording_file"
+fi
 case "$fixture" in
   aligned-passthrough|gate-logic-drift|recording)
     # W1: record any proxy env vars visible to this stub invocation so
@@ -1029,25 +1036,33 @@ test_flagged_path_invokes_with_agent_flag() {
   argv=$(grep '^PWD=' "$rec" | head -n 1)
   echo "$argv" | grep -q -- '--agent deviation-assessor' \
     || { echo "  missing --agent deviation-assessor in argv: $argv"; return 1; }
-  echo "$argv" | grep -q -- '--max-turns 15' \
-    || { echo "  missing --max-turns 15 in argv: $argv"; return 1; }
+  echo "$argv" | grep -q -- '--max-turns 25' \
+    || { echo "  missing --max-turns 25 in argv: $argv"; return 1; }
   echo "$argv" | grep -qE -- '--allowedTools (Read,Bash,Grep|"Read,Bash,Grep")' \
     || { echo "  missing --allowedTools Read,Bash,Grep in argv: $argv"; return 1; }
 
-  # Prompt assertion — when --agent binds the session, the agent's system
-  # prompt already declares the JSON contract; the user prompt must be the
-  # input JSON, not a "Invoke the deviation-assessor agent" preamble that
-  # the parent Opus default agent would have to interpret. The stub's
-  # PROMPT_ARG=$2 recording assumes the old `claude -p "<prompt>"` shape;
-  # with --agent + --max-turns + --allowedTools in front the prompt is no
-  # longer $2, so we read from the full ARGS line instead.
-  if echo "$argv" | grep -q 'Invoke the deviation-assessor agent'; then
-    echo "  prompt still contains parent-agent preamble: $argv"
+  # Input-transport assertion — the input JSON travels via STDIN, never
+  # argv. The CLI's --allowedTools flag is variadic ("comma or
+  # space-separated"), so a positional prompt after it is swallowed as a
+  # tool name and claude -p dies with "Input must be provided either
+  # through stdin or as a prompt argument" (observed live in the
+  # pilot-echo-fortune run, 2026-08-26). Argv carrying the JSON is
+  # therefore a regression, not a pass.
+  if echo "$argv" | grep -q '"heuristic_flags"'; then
+    echo "  input JSON leaked into argv (variadic --allowedTools swallow): $argv"
     return 1
   fi
-  echo "$argv" | grep -q '"heuristic_flags"' \
-    || { echo "  argv missing heuristic_flags JSON field: $argv"; return 1; }
-  echo "$argv" | grep -q '"task"' \
+  local stdin_line
+  stdin_line=$(grep '^STDIN=' "$rec" | head -n 1)
+  [[ -n "$stdin_line" ]] \
+    || { echo "  no STDIN recorded — input JSON not piped to assessor"; return 1; }
+  if echo "$stdin_line" | grep -q 'Invoke the deviation-assessor agent'; then
+    echo "  prompt still contains parent-agent preamble: $stdin_line"
+    return 1
+  fi
+  echo "$stdin_line" | grep -q '"heuristic_flags"' \
+    || { echo "  stdin missing heuristic_flags JSON field: $stdin_line"; return 1; }
+  echo "$stdin_line" | grep -q '"task"' \
     || { echo "  argv missing task JSON field: $argv"; return 1; }
   return 0
 }
@@ -1092,7 +1107,7 @@ run_all() {
   check "T10: recursion guard fires when DEVIATION_ASSESSOR_DEPTH >= 1" test_recursion_guard_fires
   check "T11: recursion guard depth is function-scoped (DEEP-1)" test_recursion_guard_function_scoped
   check "T12: outer EXIT trap survives assess_phase_deviation (DEEP-2)" test_outer_exit_trap_survives
-  check "T13: flagged path invokes claude -p with --agent deviation-assessor + --max-turns 15 + --allowedTools" test_flagged_path_invokes_with_agent_flag
+  check "T13: flagged path invokes claude -p with --agent deviation-assessor + --max-turns 25 + --allowedTools" test_flagged_path_invokes_with_agent_flag
   check "T14: DEVIATION_ASSESSOR_TIMEOUT_S default is 180s (was 60s)" test_assessor_timeout_default_is_180s
   check "T15: nonzero exit captures stderr + stdout head into evidence" test_nonzero_exit_captures_stderr_in_evidence
 }

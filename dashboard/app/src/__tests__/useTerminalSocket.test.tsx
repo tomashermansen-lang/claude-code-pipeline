@@ -158,12 +158,13 @@ describe('useTerminalSocket — T-A: public surface', () => {
     expect(publicKeys).toEqual(['useTerminalSocket'])
   })
 
-  it('T-A2: return record has exactly 6 keys after mount (controls-07 #9)', () => {
+  it('T-A2: return record has exactly 7 keys after mount (controls-07 #9 + geometry sync)', () => {
     vi.stubGlobal('WebSocket', StubWebSocket)
     const { result, unmount } = renderHook(() =>
       useTerminalSocket('autopilot', 'demo'),
     )
-    /* controls-07 #9 — `lastFrame` replaced by `frameQueue` + `drainFrames`. */
+    /* controls-07 #9 — `lastFrame` replaced by `frameQueue` + `drainFrames`.
+       Geometry sync added `terminalSize` (server terminal_size sentinel). */
     expect(Object.keys(result.current).sort()).toEqual([
       'bufferOverflow',
       'drainFrames',
@@ -171,6 +172,7 @@ describe('useTerminalSocket — T-A: public surface', () => {
       'reconnectAttempt',
       'sendDisabled',
       'status',
+      'terminalSize',
     ])
     unmount()
   })
@@ -212,7 +214,7 @@ describe('useTerminalSocket — T-A: public surface', () => {
     unmount()
   })
 
-  it('T-A5: __test__ namespace exports exactly the 9 pinned keys', () => {
+  it('T-A5: __test__ namespace exports exactly the 10 pinned keys', () => {
     expect(Object.keys(__test__).sort()).toEqual(
       [
         '_BACKOFF_BASE_MS',
@@ -223,6 +225,7 @@ describe('useTerminalSocket — T-A: public surface', () => {
         '_buildWsUrl',
         '_classifyClose',
         '_parseBufferOverflow',
+        '_parseTerminalSize',
         '_readCsrfToken',
       ].sort(),
     )
@@ -362,7 +365,7 @@ describe('useTerminalSocket — T-C: _readCsrfToken', () => {
 
 describe('useTerminalSocket — T-D: _classifyClose', () => {
   const rows: Array<
-    [string, number, string, 'reconnect' | 'stop' | 'clean']
+    [string, number, string, 'reconnect' | 'stop' | 'clean' | 'not-running']
   > = [
     ['T-D1', 1000, '', 'clean'],
     ['T-D2', 1000, 'anything', 'clean'],
@@ -376,7 +379,11 @@ describe('useTerminalSocket — T-D: _classifyClose', () => {
     ['T-D10', 1013, 'subscriber cap reached', 'reconnect'],
     ['T-D11', 4001, 'csrf', 'stop'],
     ['T-D12', 4400, 'invalid id', 'stop'],
-    ['T-D13', 4404, 'session not running', 'stop'],
+    /* 4404 is the server's INTENTIONAL "nothing to attach to" close
+       (idle/cancelled/completed/failed lifecycle state). It is not a
+       connectivity failure — the panel renders a neutral placeholder,
+       never the red "Connection lost" alert. */
+    ['T-D13', 4404, 'session not running', 'not-running'],
     ['T-D14', 4500, 'future code', 'reconnect'],
   ]
   it.each(rows)(
@@ -385,6 +392,81 @@ describe('useTerminalSocket — T-D: _classifyClose', () => {
       expect(__test__._classifyClose(code, reason)).toBe(expected)
     },
   )
+})
+
+// =========================================================================
+// Section T-DS — _parseTerminalSize JSON sentinel parsing + state
+// =========================================================================
+
+describe('useTerminalSocket — T-DS: _parseTerminalSize', () => {
+  it('T-DS1: valid sentinel parses to {cols, rows}', () => {
+    expect(
+      __test__._parseTerminalSize('{"type":"terminal_size","cols":200,"rows":50}'),
+    ).toEqual({ cols: 200, rows: 50 })
+  })
+
+  it('T-DS2: wrong type field → null', () => {
+    expect(
+      __test__._parseTerminalSize('{"type":"buffer_overflow","cols":200,"rows":50}'),
+    ).toBeNull()
+  })
+
+  it('T-DS3: non-integer / missing dims → null', () => {
+    expect(
+      __test__._parseTerminalSize('{"type":"terminal_size","cols":"200","rows":50}'),
+    ).toBeNull()
+    expect(
+      __test__._parseTerminalSize('{"type":"terminal_size","cols":200}'),
+    ).toBeNull()
+    expect(__test__._parseTerminalSize('not json')).toBeNull()
+  })
+
+  it('T-DS4: non-positive or absurd dims → null', () => {
+    expect(
+      __test__._parseTerminalSize('{"type":"terminal_size","cols":0,"rows":50}'),
+    ).toBeNull()
+    expect(
+      __test__._parseTerminalSize('{"type":"terminal_size","cols":200,"rows":-1}'),
+    ).toBeNull()
+    expect(
+      __test__._parseTerminalSize('{"type":"terminal_size","cols":100000,"rows":50}'),
+    ).toBeNull()
+  })
+
+  it('T-DS5: terminal_size text frame populates terminalSize; bufferOverflow untouched', () => {
+    vi.stubGlobal('WebSocket', StubWebSocket)
+    const { result, unmount } = renderHook(() =>
+      useTerminalSocket('autopilot', 'demo'),
+    )
+    act(() => {
+      StubWebSocket.instances[0].dispatchOpen()
+      StubWebSocket.instances[0].dispatchMessage(
+        '{"type":"terminal_size","cols":200,"rows":50}',
+      )
+    })
+    expect(result.current.terminalSize).toEqual({ cols: 200, rows: 50 })
+    expect(result.current.bufferOverflow).toBeNull()
+    unmount()
+  })
+
+  it('T-DS6: buffer_overflow text frame still parses; terminalSize untouched', () => {
+    vi.stubGlobal('WebSocket', StubWebSocket)
+    const { result, unmount } = renderHook(() =>
+      useTerminalSocket('autopilot', 'demo'),
+    )
+    act(() => {
+      StubWebSocket.instances[0].dispatchOpen()
+      StubWebSocket.instances[0].dispatchMessage(
+        '{"type":"buffer_overflow","bytes_dropped":4096,"at":1715800000000}',
+      )
+    })
+    expect(result.current.bufferOverflow).toEqual({
+      bytesDropped: 4096,
+      at: 1715800000000,
+    })
+    expect(result.current.terminalSize).toBeNull()
+    unmount()
+  })
 })
 
 // =========================================================================
@@ -1018,7 +1100,7 @@ describe('useTerminalSocket — T-H: reconnect / STOP', () => {
     vi.useRealTimers()
   })
 
-  it('T-H9: (4404, session not running) → status=lost', async () => {
+  it('T-H9: (4404, session not running) → status=notRunning; no retry', async () => {
     vi.useFakeTimers()
     vi.stubGlobal('WebSocket', StubWebSocket)
     const { result, unmount } = renderHook(() =>
@@ -1027,7 +1109,7 @@ describe('useTerminalSocket — T-H: reconnect / STOP', () => {
     act(() => {
       StubWebSocket.instances[0].dispatchClose(4404, 'session not running')
     })
-    expect(result.current.status).toBe('lost')
+    expect(result.current.status).toBe('notRunning')
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000)
     })

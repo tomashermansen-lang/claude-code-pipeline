@@ -1351,5 +1351,100 @@ class TestLifecycleEventTolerance(TmpDirMixin, unittest.TestCase):
         self.assertNotEqual(status, "failed")
 
 
+class TestParseStreamPhasesCache(TmpDirMixin, unittest.TestCase):
+    """Stat-keyed parse cache (2026-07-18 slow-scan fix).
+
+    discover_autopilots() re-parsed EVERY autopilot-stream.ndjson on
+    every call — 1.24M json.loads over 1064 files, ~23s per
+    discover_features() while a chain was active. Archived DONE_*
+    streams never change, so parse results are cached keyed on
+    (mtime_ns, size) and unchanged files cost one os.stat.
+    """
+
+    def _write_stream(self, events):
+        s = self.tmp_path / "autopilot-stream.ndjson"
+        s.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+        return s
+
+    def test_cache_hit_skips_file_read(self):
+        s = self._write_stream(
+            [{"type": "phase", "phase": "ba", "status": "running", "ts": "2026-07-18T10:00:00Z"}]
+        )
+        first = parse_stream_phases(str(s))
+        self.assertEqual(len(first), 1)
+        # Unchanged file → second call must not open() it (stat only).
+        from unittest import mock
+        with mock.patch("builtins.open", side_effect=AssertionError("cache miss re-opened file")):
+            second = parse_stream_phases(str(s))
+        self.assertEqual(second, first)
+
+    def test_appended_line_invalidates_cache(self):
+        s = self._write_stream(
+            [{"type": "phase", "phase": "ba", "status": "running", "ts": "2026-07-18T10:00:00Z"}]
+        )
+        first = parse_stream_phases(str(s))
+        self.assertEqual([p["name"] for p in first], ["ba"])
+        with open(s, "a", encoding="utf-8") as f:
+            f.write(
+                json.dumps(
+                    {"type": "phase", "phase": "plan", "status": "running", "ts": "2026-07-18T10:05:00Z"}
+                )
+                + "\n"
+            )
+        second = parse_stream_phases(str(s))
+        self.assertEqual([p["name"] for p in second], ["ba", "plan"])
+
+    def test_returned_value_is_mutation_isolated(self):
+        s = self._write_stream(
+            [{"type": "phase", "phase": "ba", "status": "running", "ts": "2026-07-18T10:00:00Z"}]
+        )
+        first = parse_stream_phases(str(s))
+        # Callers mutate results in place (_force_done_phases) — the
+        # cache must hand out copies, not the stored object.
+        first[0]["status"] = "completed"
+        second = parse_stream_phases(str(s))
+        self.assertEqual(second[0]["status"], "running")
+
+    def test_missing_file_still_returns_empty(self):
+        self.assertEqual(parse_stream_phases(str(self.tmp_path / "nope.ndjson")), [])
+
+
+class TestStreamMd5Cache(TmpDirMixin, unittest.TestCase):
+    """_dedupe_worktree_copies hashed every stream on every discovery
+    call (5.5s of md5 in the same profile). Digests are cached on the
+    same (mtime_ns, size) signature."""
+
+    def test_unchanged_stream_hashed_once(self):
+        from dashboard.server.autopilot_helpers import _dedupe_worktree_copies
+
+        s = self.tmp_path / "autopilot-stream.ndjson"
+        s.write_text('{"type":"phase"}\n', encoding="utf-8")
+        sessions = [{"task": "t1", "stream_path": str(s)}]
+        first = _dedupe_worktree_copies(sessions)
+        self.assertEqual(len(first), 1)
+        from unittest import mock
+        with mock.patch("builtins.open", side_effect=AssertionError("digest not cached")):
+            second = _dedupe_worktree_copies(sessions)
+        self.assertEqual(len(second), 1)
+
+    def test_changed_stream_rehashed_and_no_longer_deduped(self):
+        from dashboard.server.autopilot_helpers import _dedupe_worktree_copies
+
+        a = self.tmp_path / "a.ndjson"
+        b = self.tmp_path / "b.ndjson"
+        a.write_text('{"type":"phase"}\n', encoding="utf-8")
+        b.write_text('{"type":"phase"}\n', encoding="utf-8")
+        sessions = [
+            {"task": "t1", "stream_path": str(a)},
+            {"task": "t1", "stream_path": str(b)},
+        ]
+        # Identical content → collapses to one.
+        self.assertEqual(len(_dedupe_worktree_copies(sessions)), 1)
+        # Diverge b → both survive.
+        with open(b, "a", encoding="utf-8") as f:
+            f.write('{"type":"result"}\n')
+        self.assertEqual(len(_dedupe_worktree_copies(sessions)), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
