@@ -2,7 +2,7 @@
 
 This folder contains the full artifact chain for **grinder-auth-recovery**, one real feature delivered through the Watchfloor pipeline on 2026-05-09, exactly as the pipeline committed it. The only edit is path sanitization (`/Users/<name>` → `~`).
 
-The feature itself closes a failure mode described in the [portfolio write-up](https://tomashermansen-lang.github.io/portfolio/projects/watchfloor-autopilot.html): during a long unattended run, CLI authentication expired mid-loop, the orchestrator treated every failure as transient, retried, and reverted its own commits. This feature added a preflight auth probe and a structured `auth_failed` classifier so autonomous runs can tell the difference between an error worth retrying and one that means stop.
+The feature itself closes a failure mode: during a long unattended run, CLI authentication expired mid-loop, the orchestrator treated every failure as transient, retried, and reverted its own commits. This feature added a preflight auth probe and a structured `auth_failed` classifier so autonomous runs can tell the difference between an error worth retrying and one that means stop.
 
 ## The artifact chain
 

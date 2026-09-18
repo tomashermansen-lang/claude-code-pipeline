@@ -2,7 +2,7 @@
 
 An agentic SDLC for [Claude Code](https://docs.anthropic.com/en/docs/claude-code): AI agents take a feature from requirements to committed code through an eight-phase pipeline, and a supervision dashboard (the watch floor) is where a human watches the work run and steps in when a decision is needed.
 
-33 slash commands, 14 specialist agents, 16 skills, 9 hooks, 10 JSON Schemas, and three orchestrators (autopilot, autopilot-chain, grinder) — all enforced by a macOS kernel sandbox and a TDD gate.
+33 slash commands, 14 specialist agents, 16 skills, 9 hooks, 10 JSON Schemas, two orchestrators (autopilot, autopilot-chain), and an experimental improvement loop (grinder, not yet functional) — all enforced by a macOS kernel sandbox and a TDD gate.
 
 ![Pipeline git log showing phase-labeled commits](https://tomashermansen-lang.github.io/portfolio/screenshots/pipeline-git-log.png)
 
@@ -19,7 +19,7 @@ adapters/claude-code/   The Claude Code adapter: commands, agents, skills,
                         hooks, rules, templates, and the orchestrator tools
                         (autopilot.sh, autopilot-chain.sh, grinder.sh).
                         sync.sh deploys it into ~/.claude/.
-core/schema/            11 JSON Schemas: execution plan 2.0, pipeline
+core/schema/            10 JSON Schemas: execution plan 2.0, pipeline
                         manifest, deviation taxonomy, grinder state, events.
 dashboard/              The watch floor UI. React 19 + MUI v7 + Recharts
                         frontend, FastAPI backend, read-only terminal view,
@@ -54,7 +54,7 @@ Design decisions worth noting:
 | **Standalone** | Quick one-off without a worktree (hotfixes, docs) |
 | **Autopilot** | Fully autonomous single-task pipeline in tmux (`autopilot.sh`) |
 | **Autochain** | Plan-level DAG execution: runs every eligible task in an execution plan with configurable parallelism (`autopilot-chain.sh`) |
-| **Grinder** | Continuous codebase-improvement loop: mechanical, static-analysis, coverage, and CVE passes (`grinder.sh`) |
+| **Grinder** *(experimental, not yet functional)* | Continuous codebase-improvement loop: mechanical, static-analysis, coverage, and CVE passes (`grinder.sh`) |
 
 In the full (team) pipeline, review and QA phases fan out to multi-agent teams (4-5 specialists each) with cross-reviewer discussion and fix loops; the light (solo) pipeline uses single-agent review and QA.
 
