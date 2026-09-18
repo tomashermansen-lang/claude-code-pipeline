@@ -40,7 +40,8 @@ ca7c2ba  2026-05-09  Merge branch 'feature/grinder-auth-recovery'
 
 - **The order is the current one.** Test plan lands before review; static analysis runs after QA. Both reorderings exist because earlier runs revealed leaks, and this trail shows the corrected sequence in practice.
 - **QA was not a rubber stamp.** The run passed only after a fix loop in which the QA phase added 13 test scenarios the implementation phase had not written.
-- **The whole run was unattended.** Every checkpoint was auto-approved (that is all autopilot changes); the gates did the gatekeeping. The summary file records what each phase cost and how long it took.
+- **Every phase ran unattended.** Every checkpoint was auto-approved (that is all autopilot changes); the gates did the gatekeeping. The summary file records what each phase cost and how long it took.
+- **The run ends `blocked`, and that is the designed outcome.** A sibling task from the same plan merged to main while this one was still running, and both had updated the shared `execution-plan.yaml`. The final merge hit a conflict in that file. The pipeline does not resolve conflicts on its own: it marks the run `blocked` instead of `failed`, keeps the branch and the worktree, and leaves the merge to a person. The conflict was resolved by hand about 100 minutes later. That is the plain `Merge branch` commit at the end of the list above, and its message names the conflicting file.
 - **The raw stream is included.** `autopilot-stream.ndjson` is the tool-level record of the entire run — 1,445 events covering every tool call, every result, and every phase transition, with paths sanitized. The markdown artifacts above are the human-readable layer of the same trail; the stream is the layer below it.
 
 The implementation this trail describes ships in this repo: see `adapters/claude-code/claude/tools/grinder.sh` (auth preflight) and its tests under `tests/`.
